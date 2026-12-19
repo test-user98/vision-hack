@@ -98,7 +98,9 @@ internal object Grounding {
     /** A legacy topic must still qualify as confirmed under the same checks as a new point. */
     fun supportsTopic(text: String, source: List<Turn>, timeline: List<Turn> = emptyList()): Boolean {
         val fact = validate(0, FactType.POINT, text, source, null, null, null, null) ?: return false
-        return !fact.review && (timeline.isEmpty() || SummaryCoverage(timeline).supported(fact, source))
+        // Narrowing is only for incoming model drafts. Stored links must already be exact.
+        return !fact.review && fact.evidence == source.map(Turn::id) &&
+            (timeline.isEmpty() || SummaryCoverage(timeline).supported(fact, source))
     }
 
     private fun negative(s: String) = negativeClaim.containsMatchIn(s) || refusal.containsMatchIn(s) ||
@@ -109,6 +111,51 @@ internal object Grounding {
         val negated = negative(text)
         return TopicEvidence.matches(text, source) { negative(it) == negated } &&
             consistentPoint(text, source, emptyList())
+    }
+
+    private val discussed = Regex(
+        """^(?:we|the team) (?:discussed|talked about) ([a-z]+(?: [a-z]+){1,4})[.]?$""", RegexOption.IGNORE_CASE)
+    private val discussionStart = Regex(
+        """^(?:(?:so|okay|yeah|yes|right|well)[, ]+)*(?:we|the team) (?:discussed|talked about) """,
+        RegexOption.IGNORE_CASE)
+    private val tentativeTail = Regex(
+        """^\s+(?:and|aur) (?:if|unless|maybe|perhaps|could|we could|agar|shayad)\b""", RegexOption.IGNORE_CASE)
+
+    // The exact discussion of a subject can precede an unrelated hypothetical in one caption.
+    // Only keep the explicitly spoken lead. Never use this exception to confirm an outcome.
+    private fun statedTopic(text: String, source: List<Turn>): Boolean {
+        val topic = discussed.matchEntire(text.trim())?.groupValues?.get(1) ?: return false
+        val line = source.singleOrNull()?.text?.trim() ?: return false
+        val lead = discussionStart.find(line) ?: return false
+        val rest = line.drop(lead.value.length)
+        return rest.startsWith(topic, ignoreCase = true) && tentativeTail.containsMatchIn(rest.drop(topic.length))
+    }
+
+    private val qualifier = Regex(
+        """^(?:if|unless|provided|subject to|only if|when|but|except|no|not|never|without|agar|nahin?|नहीं|अगर)\b""",
+        RegexOption.IGNORE_CASE)
+    private val revisionLead = Regex("""^(?:correction|actually|instead)[, ]""", RegexOption.IGNORE_CASE)
+    private val framingLead = Regex(
+        """^(?:if|unless|provided|subject to|only if|assuming|imagine|suppose|for example|agar|अगर)\b|""" +
+            """\b(?:say|said|quote|claim|pretend|imagine|example|if|unless|not|never|nahi+n?|नहीं)[\s,:.!?।]*$""",
+        RegexOption.IGNORE_CASE)
+
+    // Recognisers sometimes terminate the premise or quotation with an artificial full stop.
+    fun qualifiesNext(text: String) = framingLead.containsMatchIn(text.trim())
+
+    // A model can cite a whole exchange for a statement fully supported by one row.
+    // Re-evaluate only the cited rows. Never search the meeting for a convenient match.
+    private fun singleSupport(id: Long, text: String, source: List<Turn>): Fact? {
+        if (source.size !in 2..3 || source.any { withdrawn(it.text) || it.overlap }) return null
+        return source.mapIndexedNotNull { index, turn ->
+            val prior = source.getOrNull(index - 1)
+            if (source.take(index).any { qualifiesNext(it.text) || conditional.containsMatchIn(it.text) ||
+                    negative(it.text) || hypothetical.containsMatchIn(it.text) }) return@mapIndexedNotNull null
+            if (prior != null && prior.text.trimEnd().lastOrNull() !in setOf('.', '?', '!', '।') &&
+                !revisionLead.containsMatchIn(turn.text.trimStart())) return@mapIndexedNotNull null
+            if (source.drop(index + 1).any { qualifier.containsMatchIn(it.text.trimStart()) }) return@mapIndexedNotNull null
+            validate(id, FactType.POINT, text, listOf(turn), null, null, null, null)?.takeUnless { it.review }
+        }.singleOrNull()
     }
 
     fun consistentPoint(text: String, source: List<Turn>, replies: List<Turn>): Boolean {
@@ -150,7 +197,7 @@ internal object Grounding {
         old: Fact?,
         following: Turn?,
     ): Fact? {
-        if (type == FactType.POINT && !topicEvidence(text, source)) return null
+        if (type == FactType.POINT && !topicEvidence(text, source)) return singleSupport(id, text, source)
         if (type == FactType.ACTION && old == null &&
             SpokenObligations.unsupportedOrder(text, source.first().text)) return null
         val latest = source.last().text
@@ -204,7 +251,8 @@ internal object Grounding {
 
         val weak = if (type == FactType.POINT) !linked else !linked || matched * 3 < anchors.size * 2
         var review = weak || source.any { it.overlap } || old?.review == true
-        if (type == FactType.POINT && source.any {
+        val explicitTopic = type == FactType.POINT && statedTopic(text, source)
+        if (type == FactType.POINT && !explicitTopic && source.any {
                 tentative.containsMatchIn(it.text) || hypothetical.containsMatchIn(it.text) || refusal.containsMatchIn(it.text) ||
                     deniedAgreement.containsMatchIn(it.text) || '?' in it.text
             }) review = true
@@ -212,7 +260,7 @@ internal object Grounding {
         if (type == FactType.ACTION && old == null &&
             source.none { firstPerson.containsMatchIn(it.text) || actionCue.containsMatchIn(it.text) }) review = true
         val dependsOnCondition = source.any { conditional.containsMatchIn(it.text) }
-        if (dependsOnCondition) review = true
+        if (dependsOnCondition && !explicitTopic) review = true
         var refs = (old?.evidence.orEmpty() + source.map { it.id }).distinct()
         if (type != FactType.ACTION) {
             return Fact(id, type, text, refs, review = review)

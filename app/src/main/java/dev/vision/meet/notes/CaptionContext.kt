@@ -22,6 +22,12 @@ internal object CaptionContext {
         RegexOption.IGNORE_CASE)
     private val tentative = Regex("""^(?:if|unless|only if|provided|subject to|maybe|suppose|for example|not|never|don't|do not|agar|nahi|नहीं|अगर)\b""",
         RegexOption.IGNORE_CASE)
+    private val danglingPremise = Regex(
+        """\b(?:said|says|told me|wrote|asked|whether|(?:don['’]t|do not) (?:think|believe|want)|""" +
+            """should we|can we|could we|never|not|maybe|or)(?: that)?[, :]*$""", RegexOption.IGNORE_CASE)
+    private val trailingCondition = Regex(
+        """^(?:(?:by|on|today|tomorrow|tonight)\b.{0,36} )?(?:or|if|unless|provided|only if|agar|ya)\b""",
+        RegexOption.IGNORE_CASE)
     private val sentence = setOf('.', '!', '?', '।')
 
     private fun adjacent(a: Turn, b: Turn): Boolean =
@@ -82,6 +88,35 @@ internal object CaptionContext {
         }
     }
 
+    // An encoder may break a caption in the middle of an object or clock. Look
+    // beyond the regular syntax-based join only for a fully verified timed statement.
+    private fun timedContinuation(turns: List<Turn>, start: Int, prior: Reading): Reading {
+        val first = turns[start]
+        if (first.speaker == null || first.overlap || first.text.isBlank()) return prior
+        var joined = first
+        for (i in start + 1 until minOf(start + 4, turns.size)) {
+            val next = turns[i]
+            if (!adjacent(joined, next) || joined.text.length + next.text.length > 479 ||
+                joined.text.trimEnd().lastOrNull() in sentence) break
+            joined = continuation(joined, next) ?: joined.copy(
+                text = joined.text + " " + next.text.trim(), endMs = next.endMs, wordTimesMs = emptyList())
+            if (i - start + 1 <= prior.parts.size) continue
+            val rendered = Hinglish.forNotes(joined)
+            val parsed = SpokenObligations.inTurn(rendered).ifEmpty {
+                if (rendered.text.substringBefore(' ').lowercase() in setOf("main", "mai", "मैं"))
+                    ExplicitCommitments.supplement(listOf(rendered), emptyList())
+                else emptyList()
+            }
+            if (parsed.isEmpty() || parsed.any { it.due == null }) continue
+            val left = SpokenObligations.inTurn(prior.turn)
+            if (left.size >= parsed.size && left.all { it.due != null }) break
+            if (left.isEmpty() && SpokenObligations.inTurn(next).any { it.due != null } &&
+                parsed.all { it.owner == null }) break
+            return Reading(rendered, turns.subList(start, i + 1))
+        }
+        return prior
+    }
+
     private fun reading(turns: List<Turn>, start: Int): Reading {
         var joined = turns[start]
         var best = Reading(joined, listOf(joined))
@@ -93,7 +128,7 @@ internal object CaptionContext {
                 best = Reading(joined, turns.subList(start, i + 1))
             }
         }
-        return best
+        return timedContinuation(turns, start, best)
     }
 
     fun supplement(turns: List<Turn>, facts: List<Fact>): List<Fact> {
@@ -133,11 +168,13 @@ internal object CaptionContext {
         val blocked = mutableMapOf<Long, Long>()
         for ((previous, next) in readings.zipWithNext { a, b -> a.turn to b.turn }) {
             if (!adjacent(previous, next) || previous.text.trimEnd().lastOrNull() in sentence) continue
-            if (SpokenObligations.startsOrder(next.text) && SpokenObligations.disclaimsOrder(previous.text))
+            val startsOrder = SpokenObligations.startsOrder(next.text)
+            if (danglingPremise.containsMatchIn(previous.text.trim()) ||
+                (startsOrder && SpokenObligations.disclaimsOrder(previous.text)) ||
+                (tentative.containsMatchIn(previous.text.trim()) && (startsOrder || !cue.containsMatchIn(previous.text))))
                 blocked[next.id] = previous.id
-            if (tentative.containsMatchIn(previous.text.trim()) && !cue.containsMatchIn(previous.text))
-                blocked[next.id] = previous.id
-            if (tentative.containsMatchIn(next.text.trim()) && SpokenObligations.correction(next.text) == null)
+            if ((tentative.containsMatchIn(next.text.trim()) || trailingCondition.containsMatchIn(next.text.trim())) &&
+                SpokenObligations.correction(next.text) == null)
                 blocked[previous.id] = next.id
         }
         val result = ExplicitCommitments.supplement(readings.map(Reading::turn), drafts)

@@ -120,7 +120,7 @@ interface MeetingStore {
     suspend fun save(meeting: Meeting)
     suspend fun recent(): List<Meeting>
     suspend fun get(id: String): Detail?
-    suspend fun recoverActions(id: String)
+    suspend fun recoverActions(id: String, reviewOnly: Boolean = false)
     suspend fun appendSummary(snapshot: Detail, points: List<Fact>): Boolean
     suspend fun append(id: String, turn: Turn)
     suspend fun result(id: String, turns: List<Turn>, facts: List<Fact>, finalState: Meeting? = null)

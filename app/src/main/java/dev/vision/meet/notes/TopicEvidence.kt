@@ -32,9 +32,27 @@ internal object TopicEvidence {
         "update", "plan", "idea", "and", "or", "discuss", "review", "team",
         "we", "our", "they", "their", "its", "it", "i", "he", "she", "you")
     private val topicLead = Regex(
-        """^(?:(?:the )?(?:meeting|discussion|team|group|participants)|we) (?:focused on|centred on|talked about|looked at|discussed|covered) +""",
+        """^(?:(?:the )?(?:meeting|conversation|discussion|team|group|participants)|we) """ +
+            """(?:focused on|cent(?:re|er)d (?:on|around)|revolved around|talked about|looked at|discussed|covered) +""",
         RegexOption.IGNORE_CASE,
     )
+    // Recognition frequently places a hesitation (and a pair of commas) inside a noun phrase.
+    // Keep every polarity, speaker and conditional cue. Only the matching view is normalised.
+    private val hesitation = Regex(
+        """(?:,\s*)?(?<![\p{L}\p{M}])(?:you know|i mean|basically|um+|uh+|matlab|मतलब)(?![\p{L}\p{M}])(?:\s*,)?""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val trend = Regex(
+        """\b(costs?|fees?|prices?|sales|revenue|orders?|latency|retention|conversions?|usage|errors?|demand)""" +
+            """(\s+(?:(?:never|not|nahi+n?|nhi|नहीं)\s+)?)(went up|rose|went down|fell)\b""")
+
+    private fun reading(text: String) = Hinglish.display(text).replace(hesitation, " ")
+    // Only accept these past-tense synonyms directly after a metric. Preserve names and dates.
+    private fun normal(line: String) = trend.replace(line.lowercase()) { match ->
+        val (metric, qualifier, movement) = match.destructured
+        metric + qualifier + if (movement == "rose" || movement == "went up") "increased" else "decreased"
+    }
+
     private val solo = Regex("[A-Z]|[1-9][0-9]*")
     // Removing one of these qualifiers can turn a setback or delay into a positive outcome.
     private val qualification = Regex(
@@ -42,7 +60,7 @@ internal object TopicEvidence {
             """postpon(?:e[ds]?|ing)|delay(?:ed|s|ing)?|defer(?:red|s|ring)?|hold off|put off|on hold)\b""",
         RegexOption.IGNORE_CASE)
 
-    private fun terms(line: String) = token.findAll(line.lowercase()).map { it.value }
+    private fun terms(line: String) = token.findAll(normal(line)).map { it.value }
         .filterNot { it in framing }
         .map {
             if (it.length >= 5 && it.endsWith('s') && !it.endsWith("ss") &&
@@ -72,7 +90,7 @@ internal object TopicEvidence {
                 source.any { it.speaker != speaker || it.overlap || it.text.isBlank() } ||
                 source.zipWithNext().any { (a, b) -> b.startMs - a.endMs !in 0L..1_200L }) return false
             val pieces = source.mapIndexed { i, turn ->
-                val parts = clause.split(Hinglish.display(turn.text.trim()))
+                val parts = clause.split(reading(turn.text.trim()))
                 when (i) {
                     0 -> parts.last()
                     source.lastIndex -> parts.first()
@@ -84,8 +102,11 @@ internal object TopicEvidence {
                 qualification.containsMatchIn(passage) != qualification.containsMatchIn(text)) return false
             val tokens = pieces.map(::terms)
             if (tokens.any { it.isEmpty() }) return false
-            val heard = tokens.flatten()
-            val last = heard.size - tokens.last().size
+            // Keep the metric and its direction together when the recogniser splits them.
+            // A final two-word movement can become one token. Measure the boundary on
+            // the same normalised prefix and require a match across it.
+            val heard = terms(passage)
+            val last = terms(pieces.dropLast(1).joinToString(" ")).size
             return tokens.first().indices.any { start ->
                 val end = start + claim.size
                 end > last && end <= heard.size && heard.subList(start, end) == claim
@@ -93,7 +114,7 @@ internal object TopicEvidence {
         }
         var supported = false
         for (turn in source) {
-            for (passage in clause.splitToSequence(Hinglish.display(turn.text))) {
+            for (passage in clause.splitToSequence(reading(turn.text))) {
                 val heard = terms(passage)
                 if (!contains(heard, claim) && (active == null || !contains(heard, active))) continue
                 if (!samePolarity(passage) || qualification.containsMatchIn(passage) != qualification.containsMatchIn(text)) return false

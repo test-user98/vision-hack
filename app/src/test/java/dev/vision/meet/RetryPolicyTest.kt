@@ -80,4 +80,50 @@ class RetryPolicyTest {
         assertTrue(keepExistingResult(old.copy(facts = topic), true, old.turns, old.facts, false))
         assertFalse(keepExistingResult(old, true, old.turns, old.facts + topic, false))
     }
+
+    @Test fun sealedLabelsSurviveTimeoutButDraftFactsRequireDone() {
+        val marker = Turn(89, 805, 930, "", overlap = true)
+        val all = listOf(old.turns.first(), marker, old.turns.last())
+        val delivery = DeliveredNotes()
+        all.forEach(delivery::label)
+        delivery.seal(all.size.toLong())
+        delivery.draft(old.facts.single())
+        assertEquals(all to emptyList<Fact>(), delivery.finish(false))
+        assertEquals(all to old.facts, delivery.finish(true))
+        delivery.draft(old.facts.single().copy(id = 99, evidence = listOf(marker.id)))
+        assertEquals(all to emptyList<Fact>(), delivery.finish(true))
+    }
+
+    @Test fun incompleteOrDuplicateBatchesCannotSupplyEvidenceEvenWithDone() {
+        val invalid = listOf(
+            DeliveredNotes().apply { label(old.turns.first()) },
+            DeliveredNotes().apply { label(old.turns.first()); seal(2) },
+            DeliveredNotes().apply { repeat(2) { label(old.turns.first()) }; seal(2) },
+            DeliveredNotes().apply { label(old.turns.first()); seal(1); label(old.turns.last()) },
+            DeliveredNotes().apply { label(old.turns.first()); seal(1); seal(1) }
+        )
+        for (delivery in invalid) {
+            delivery.draft(old.facts.single())
+            for (done in listOf(false, true))
+                assertEquals(emptyList<Turn>() to emptyList<Fact>(), delivery.finish(done))
+        }
+    }
+
+    @Test fun additionalTaskCanNeedReviewWithoutDowngradingAnyVerifiedCategory() {
+        val point = Fact(7, FactType.POINT, "Proposal ready", listOf(1))
+        val first = old.copy(facts = listOf(point))
+        val task = old.facts.single()
+        val extra = task.copy(id = 3, review = true)
+        assertFalse(keepExistingResult(first, true, old.turns, listOf(point, task, extra), false))
+        assertTrue(keepExistingResult(first, true, old.turns, listOf(task, extra), false))
+        assertTrue(keepExistingResult(first, true, old.turns, listOf(point.copy(review = true), task), false))
+        assertTrue(keepExistingResult(first, false, old.turns, listOf(point, task), false))
+        assertTrue(keepExistingResult(old, true, old.turns, listOf(task, extra), false))
+        assertTrue(losesVerifiedCoverage(listOf(task, task.copy(id = 5)), listOf(task)))
+    }
+    @Test fun failedRetryCannotTurnAnInterruptedCheckpointIntoCompletedSpeech() {
+        val interrupted = old.copy(meeting = old.meeting.copy(stage = Stage.INTERRUPTED))
+        val failed = finishState(old.meeting, interrupted, true, false, listOf("Timed out."))
+        assertEquals(Stage.INTERRUPTED, failed.stage)
+    }
 }

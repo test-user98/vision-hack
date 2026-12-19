@@ -2,9 +2,16 @@ package dev.vision.meet.speech
 
 import dev.vision.meet.Turn
 import dev.vision.meet.audioOnlyOverlap
+import java.text.Normalizer
 import kotlin.math.roundToLong
 
 private val WORD = Regex("""\S+""")
+private val BETWEEN_WORDS = Regex("""\s+""")
+
+// Compare only on the fallback path. Canonical glyphs and the width of a word
+// separator do not move a token. Keep every word, punctuation mark and digit.
+private fun wordKey(text: String) =
+    Normalizer.normalize(text.replace(BETWEEN_WORDS, " "), Normalizer.Form.NFC)
 
 /** The recognizer resets token times at each endpoint. File offsets remain absolute. */
 internal fun timedTurn(
@@ -34,7 +41,8 @@ internal fun timedTurn(
             atSpace = space
         }
     }
-    if (times.isEmpty() || rendered.toString().trim() != text) return fallback
+    val decoded = rendered.toString().trim()
+    if (times.isEmpty() || (decoded != text && wordKey(decoded) != wordKey(text))) return fallback
     val last = (originMs + (timestamps.last() * 1000).roundToLong()).coerceIn(floor, endMs - 1)
     return fallback.copy(
         startMs = maxOf(floor, times.first() - 180),

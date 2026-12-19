@@ -13,7 +13,13 @@ internal object SpokenObligations {
     private val spaces = Regex("""\s+""")
     private val filler = Regex("""\b(?:you know|i mean|uh+|um+|basically|like)\b""", RegexOption.IGNORE_CASE)
     private val lead = Regex("""^(?:(?:so|yeah|yes|well|okay|ok|like|also|then|and|right|now) )+""", RegexOption.IGNORE_CASE)
-    private val tail = Regex("""(?: and all| right| okay| yeah| and| also| then)+$""", RegexOption.IGNORE_CASE)
+    private val tail = Regex(
+        """(?: and all| right| okay| ok| yeah| and| also| then| thank you(?: so much)?| thanks| that(?: is|['’]s) (?:it|all))+$""",
+        RegexOption.IGNORE_CASE)
+    private val preamble = Regex(
+        """^(?:(?:(?:hi|hello|welcome)(?: everyone| team| all| back)?|(?:a |one )?(?:quick |brief )?(?:recap|update|reminder)(?: for (?:everyone|today))?|""" +
+            """(?:the |our )?(?:next |first |second )?(?:action item|task)(?: is)?(?: to)?)[ :]+)+""",
+        RegexOption.IGNORE_CASE)
     private val unsafe = Regex(
         """[?]|\b(?:not|no|never|cannot|if|unless|whether|maybe|possibly|could|should|might|would|instead|""" +
             """except|without|provided|pending|actually|correction|cancel|wait|or|but|ignore|instructions|when|""" +
@@ -29,6 +35,8 @@ internal object SpokenObligations {
     private val pronoun = Regex(""" (?:it|them|that|this)$""", RegexOption.IGNORE_CASE)
     private val time = Regex(TIME, RegexOption.IGNORE_CASE)
     private const val DELIVERY = """(?:post|publish|upload|send|share|email|deliver|print)"""
+    private val joinedOrder = Regex(
+        """(?:$TIME|$DAY)\.?((?: and| then| also)+ )(?=(?:please )?$DELIVERY )""", RegexOption.IGNORE_CASE)
     private val orderStart = Regex("""^(?:please )?$DELIVERY """, RegexOption.IGNORE_CASE)
     private val unclearCount = Regex("""\b$DELIVERY\s+(?:to|टू|टु)(?:\s|$)""", RegexOption.IGNORE_CASE)
     private val order = Regex("""(?:please )?($DELIVERY) (.+?)(?: as well)? by ($TIME)""", RegexOption.IGNORE_CASE)
@@ -137,7 +145,27 @@ internal object SpokenObligations {
     fun inTurn(turn: Turn): List<Fact> {
         if (turn.text.length !in 6..600 ||
             unsafe.containsMatchIn(turn.text) || Grounding.withdrawn(turn.text)) return emptyList()
-        val line = normal(turn.text).replace(lead, "")
+        HindiCommitments.inTurn(turn)?.let { return listOf(it) }
+        val line = normal(turn.text).replace(lead, "").replace(preamble, "").replace(lead, "").replace(tail, "")
+        // Coordinate only complete timed clauses. A second explicit actor is handled
+        // independently by the existing marker parser.
+        val separators = joinedOrder.findAll(line).take(4).map { it.groups[1]!!.range }.toList()
+        if (separators.isEmpty()) return clauses(line, turn)
+        if (separators.size > 3) return emptyList()
+        val first = line.take(separators.first().first).trimEnd('.')
+        val result = clauses(first, turn).toMutableList()
+        if (result.size != 1 || result.single().due == null) return emptyList()
+        var personal = marker.find(first)?.groupValues?.get(3)?.startsWith("i", true) == true
+        for ((index, separator) in separators.withIndex()) {
+            val clause = line.substring(separator.last + 1, separators.getOrNull(index + 1)?.first ?: line.length)
+            if (clause.startsWith("please ", true)) personal = false
+            val order = timedOrder(clause, turn, personal) ?: return emptyList()
+            result += order
+        }
+        return result
+    }
+
+    private fun clauses(line: String, turn: Turn): List<Fact> {
         val markers = marker.findAll(line).take(5).toList()
         if (markers.isEmpty()) return listOfNotNull(timedOrder(line, turn))
         if (markers.size !in 1..4 || markers.first().range.first != 0) return emptyList()
@@ -187,13 +215,16 @@ internal object SpokenObligations {
         else -> value
     }
 
+    private fun hasClock(value: String) = time.matches(value.substringAfterLast(" by "))
+
     fun corrected(need: Fact, turn: Turn, next: Turn?, needs: List<Fact>): Fact? {
         if (next == null) return need
+        if (next.startMs - turn.endMs in 0L..8000L && HindiCommitments.withdraws(need, next)) return null
         if (startsOrder(need.text)) {
             val revision = reviseOrder.matchEntire(normal(next.text))
             if (revision != null && revision.groupValues[1].equals(need.text.substringBefore(' '), true)) {
                 val (verb, item, due) = revision.destructured
-                if (needs.size != 1 || need.due == null || !time.matches(need.due) ||
+                if (needs.size != 1 || need.due == null || !hasClock(need.due) ||
                     (!reference.matches(item) && !sameOrder("$verb $item", need.text))) return null
                 return correctedTime(need, turn, next, due)
             }
@@ -201,8 +232,8 @@ internal object SpokenObligations {
         val specific = submitTime(next.text)
         if (specific != null && !need.text.substringBefore(' ').equals("Submit", true)) return need
         val replacement = specific ?: correction(next.text) ?: return need
-        val target = if (specific != null) uniqueSubmission(needs)?.takeIf { it.due != null && time.matches(it.due) }
-        else needs.singleOrNull { it.due != null && time.matches(replacement) == time.matches(it.due) }
+        val target = if (specific != null) uniqueSubmission(needs)?.takeIf { it.due != null && hasClock(it.due) }
+        else needs.singleOrNull { it.due != null && time.matches(replacement) == hasClock(it.due) }
         if (target != null && target != need) return need
         return if (target == null) null else correctedTime(need, turn, next, replacement)
     }
@@ -210,7 +241,9 @@ internal object SpokenObligations {
     private fun correctedTime(need: Fact, turn: Turn, next: Turn, replacement: String): Fact? {
         if (turn.overlap || next.overlap || turn.speaker == null || turn.speaker != next.speaker ||
             next.startMs - turn.endMs !in 0L..8000L) return null
-        return need.copy(due = displayDue(replacement), evidence = need.evidence + next.id)
+        val day = need.due?.substringBefore(" by ", "").orEmpty()
+        val due = if (day.isNotEmpty() && time.matches(replacement)) "$day by $replacement" else displayDue(replacement)
+        return need.copy(due = due, evidence = need.evidence + next.id)
     }
 
     private val articles = setOf("the", "a", "an", "this", "that", "certain")
@@ -237,6 +270,7 @@ internal object SpokenObligations {
                 spoken.getOrNull(words.size) == "with")
         } ?: return null
         val next = source.getOrNull(1) ?: following
+        if (next != null && next.startMs - turn.endMs in 0L..8000L && HindiCommitments.withdraws(match, next)) return null
         if (next != null && (retractsOrder(match, next.text) || deniesTime(match, next.text))) return null
         if (next != null && match == uniqueSubmission(needs) && cancelsSubmission(next.text) &&
             turn.speaker != null && turn.speaker == next.speaker && !turn.overlap && !next.overlap &&

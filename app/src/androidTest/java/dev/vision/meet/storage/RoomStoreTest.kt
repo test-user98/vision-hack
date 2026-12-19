@@ -502,6 +502,46 @@ class RoomStoreTest {
         assertEquals(listOf(keep, decision), store.get(meeting.id)!!.facts)
     }
 
+    @Test fun firstDisplayRecoversOnlyReviewTasksAndRespectsRejectionsAndIncompleteSpeech() = runBlocking {
+        val words = listOf(Turn(1, 0, 3000, "I will send the report.", "A"))
+        val partial = meeting.copy(stage = Stage.PARTIAL, durationMs = 3000)
+        store.save(partial.copy(stage = Stage.INTERRUPTED))
+        store.result(meeting.id, words, emptyList())
+        store.recoverActions(meeting.id, reviewOnly = true)
+        assertTrue(store.get(meeting.id)!!.facts.isEmpty())
+        store.save(partial)
+        store.recoverActions(meeting.id, reviewOnly = true)
+        store.recoverActions(meeting.id)
+        val saved = store.get(meeting.id)!!
+        assertEquals(words, saved.turns)
+        val recovered = saved.facts.single()
+        assertTrue(recovered.review)
+        assertEquals(listOf(1L), recovered.evidence)
+        store.reject(meeting.id, recovered)
+        store.recoverActions(meeting.id, reviewOnly = true)
+        assertTrue(store.get(meeting.id)!!.facts.isEmpty())
+    }
+
+    @Test fun newReviewTaskCoexistsWithVerifiedSummaryButCannotEraseAnEdit() = runBlocking {
+        val ready = meeting.copy(stage = Stage.READY)
+        val words = listOf(Turn(1, 0, 900, "Freight costs rose.", "A"),
+            Turn(2, 1000, 2000, "I will send the report.", "B"),
+            Turn(3, 2100, 3100, "We need to submit by 6 PM.", "A"))
+        val point = Fact(1, FactType.POINT, words.first().text, listOf(1))
+        val send = Fact(2, FactType.ACTION, "Send the report", listOf(2), "Speaker B")
+        val check = Fact(3, FactType.ACTION, "Submit", listOf(3), due = "6 PM", review = true)
+        store.save(ready)
+        store.result(meeting.id, words, listOf(point))
+        store.result(meeting.id, words, listOf(point, send, check), ready)
+        assertEquals(listOf(point, send, check), store.get(meeting.id)!!.facts)
+        store.correct(meeting.id, send.copy(text = "Send final report"))
+        val prior = store.get(meeting.id)!!
+        val changed = send.copy(text = "Send something else")
+        val failure = runCatching { store.result(meeting.id, words, listOf(point, changed), ready) }
+        assertTrue(failure.exceptionOrNull() is dev.vision.meet.RetainPreviousResult)
+        assertEquals(prior, store.get(meeting.id))
+    }
+
     @Test fun anIncompleteTaskSurvivesReopenWithAQuestionAndItsOriginalDeadline() = runBlocking {
         val line = Turn(19, 0, 4700, "I need to give interview today and I need to submit by 6 PM.", "A")
         store.save(meeting.copy(stage = Stage.READY, durationMs = 4800))

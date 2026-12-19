@@ -6,6 +6,7 @@ import dev.vision.meet.Detail
 import dev.vision.meet.Fact
 import dev.vision.meet.FactType
 import dev.vision.meet.audioOnlyOverlap
+import dev.vision.meet.losesVerifiedCoverage
 import dev.vision.meet.notes.CaptionContext
 import dev.vision.meet.SummaryEvidence
 import dev.vision.meet.reviewState
@@ -118,9 +119,9 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
         }
     }
 
-    // On explicit open, backfill missing actions from a saved transcript without replaying
+    // On finish or explicit open, backfill actions from a saved transcript without replaying
     // ASR or replacing any existing rows. Leave rejected or disputed meetings untouched.
-    override suspend fun recoverActions(id: String) = db.withTransaction {
+    override suspend fun recoverActions(id: String, reviewOnly: Boolean) = db.withTransaction {
         val meeting = dao.session(id)?.meeting ?: return@withTransaction
         if (meeting.stage !in setOf(Stage.READY, Stage.PARTIAL)) return@withTransaction
         val rows = dao.facts(id)
@@ -132,7 +133,8 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
             fact.type == FactType.ACTION && fact.evidence.isNotEmpty() &&
                 fact.evidence.all { byId[it]?.text?.isNotBlank() == true }
         }.map { fact ->
-            fact.copy(review = ReviewPolicy.check(fact, fact.evidence.map(byId::getValue)) != null)
+            fact.copy(review = reviewOnly || meeting.stage == Stage.PARTIAL ||
+                ReviewPolicy.check(fact, fact.evidence.map(byId::getValue)) != null)
         }
         if (recovered.isEmpty()) return@withTransaction
         val last = rows.maxOfOrNull { it.id } ?: 0L
@@ -252,7 +254,8 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
             if (previous.any { it.id >= 0 } && accepted.isEmpty() && finalState != null) {
                 throw RetainPreviousResult()
             }
-            val questioned = feedbackFor(id, turns).filterValues { it.questionsSource() }.keys
+            val ratings = feedbackFor(id, turns)
+            val questioned = ratings.filterValues { it.questionsSource() }.keys
             val current = accepted.mapIndexed { position, prediction ->
                 val candidate = if (prediction.evidence.any { it in questioned })
                     prediction.copy(review = true) else prediction
@@ -272,16 +275,19 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
 
             // Reconciling human corrections may reveal conflicts invisible to the model.
             // Do this before saving a new profile, clearing facts or replacing evidence.
-            if (finalState != null) {
+            if (finalState != null && previous.isNotEmpty()) {
                 // Rejections and human corrections can change the category coverage after inference.
                 val summaries = SummaryEvidence(oldTurns, feedbackFor(id, oldTurns))
-                val supportedBefore = previous.filter {
-                    it.id >= 0 && !it.displayFact(oldLinks.getValue(it.id), summaries).review
-                }
-                if (supportedBefore.isNotEmpty() && (current.any { it.review } ||
-                        supportedBefore.any { before -> current.none { it.type == before.type } })) {
+                val generated = previous.filter { it.id >= 0 }
+                val restoredEdits = current.filter { it.edited }.mapNotNull { it.sourceSignature }.toSet()
+                if (generated.any { it.edited && it.sourceSignature !in restoredEdits })
                     throw RetainPreviousResult()
+                val before = generated.map { it.displayFact(oldLinks.getValue(it.id), summaries) }
+                val effective = SummaryEvidence(turns, ratings)
+                val after = current.mapIndexed { i, row ->
+                    row.displayFact(accepted[i].evidence, effective)
                 }
+                if (losesVerifiedCoverage(before, after)) throw RetainPreviousResult()
             }
 
             // Shared transaction: a failed replacement rolls back the old transcript,
@@ -476,6 +482,11 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
             "UNASSIGNED_COUNT" to "Turns with unknown speaker",
             "REVIEW_OVERLAP" to "Check overlapping speech",
             "REVIEW_QUANTITY" to "Check the quantity",
+            "INVALID_FACT_COUNT" to "Invalid note references",
+            "TOPIC_SELECTION" to "Checking key findings",
+            "TOPIC_SELECTED" to "Model selected a condensed finding",
+            "TOPIC_ABSTAINED" to "No key finding selected",
+            "TOPIC_INVALID" to "Selection could not be verified",
             "SUMMARY_POINT_COUNT" to "Verified summary points",
             "SUMMARY_UNVERIFIED" to "No new summary verified",
             "SUMMARY_INTERRUPTED" to "Summary interrupted",

@@ -45,7 +45,7 @@ def command():
         for m, method in enumerate(names, 1):
             rules.append(f"s/^INSTRUMENTATION_STATUS: test={method}$/M{m}/p")
             expected.add((c, m))
-    if len(expected) != 56:
+    if len(expected) != 58:
         raise rehearse.Refused("The synthetic suite changed. Verify the expected test list.")
     # Detect two actionable diagnostics before the generic exception rules.
     rules.extend([

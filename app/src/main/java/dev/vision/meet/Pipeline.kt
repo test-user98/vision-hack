@@ -17,7 +17,7 @@ internal data class Update(
     val kind: Kind, val text: String = "", val value: Long = 0L,
     val turn: Turn? = null, val fact: Fact? = null
 ) {
-    enum class Kind { PARTIAL, TURN, LABEL, FACT, PROGRESS, WARNING, TRACE, DONE }
+    enum class Kind { PARTIAL, TURN, LABEL, LABELS_COMPLETE, FACT, PROGRESS, WARNING, TRACE, DONE }
 }
 
 /** The recording is also the queue. A slow model only moves its own file cursor. */
@@ -80,6 +80,7 @@ internal class Pipeline(
         emit(Update(Update.Kind.PROGRESS, "Matching voices to the transcript…"))
         val turns = label(file, words)
         turns.forEach { emit(Update(Update.Kind.LABEL, turn = it)) }
+        emit(Update(Update.Kind.LABELS_COMPLETE, value = turns.size.toLong()))
         // Only recognised words can be used as generated evidence. Retain all source IDs.
         val spoken = turns.filterNot { it.audioOnlyOverlap }
         emit(Update(Update.Kind.PROGRESS, "Checking decisions, owners and dates…"))
@@ -96,13 +97,23 @@ internal class Pipeline(
                 warn("NOTES_FAILED", "Summary model unavailable. Check the tasks against the recording.")
                 null
             }
-            val facts = generated ?: dev.vision.meet.notes.CaptionContext.supplement(turns, emptyList())
+            val proposed = generated ?: dev.vision.meet.notes.CaptionContext.supplement(turns, emptyList())
                 .filter { it.type == FactType.ACTION }
                 .map { it.copy(review = true) }
                 .also { if (it.isNotEmpty()) emit(Update(Update.Kind.TRACE, "EXPLICIT_RECOVERY")) }
             val ids = spoken.associateBy(Turn::id)
-            require(facts.distinctBy(Fact::id).size == facts.size)
-            require(facts.all { it.evidence.isNotEmpty() && it.evidence.all(ids::containsKey) })
+            // Only a unique, independently cited item can cross the process boundary. Ambiguous
+            // IDs invalidate both colliding rows. A bad sibling cannot erase a good commitment.
+            val counts = proposed.groupingBy(Fact::id).eachCount()
+            val facts = proposed.filter { fact ->
+                counts[fact.id] == 1 && fact.id > 0 && fact.text.isNotBlank() &&
+                    fact.evidence.isNotEmpty() && fact.evidence.distinct().size == fact.evidence.size &&
+                    fact.evidence.all { ids[it]?.text?.isNotBlank() == true }
+            }
+            if (facts.size != proposed.size) {
+                emit(Update(Update.Kind.TRACE, "INVALID_FACT_COUNT", (proposed.size - facts.size).toLong()))
+                if (facts.isEmpty()) warn("NOTES_FAILED", "Could not verify the notes. Review the transcript.")
+            }
             if (facts.isEmpty()) emit(Update(Update.Kind.TRACE, "NO_SUPPORTED_NOTES"))
             emit(Update(Update.Kind.TRACE, "SUMMARY_POINT_COUNT", facts.count {
                 it.type == FactType.POINT && !it.review && it.evidence.none { id -> ids.getValue(id).overlap }

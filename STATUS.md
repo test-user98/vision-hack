@@ -6,6 +6,12 @@ Continue the Vision Hack build in the vision-hack checkout, branch main. Read th
 
 ## Running now
 
+19 December 2026, 17:11 IST. The next test build passed 251 JVM tests and 120 Python tests. Android instrumentation compiled. The last verified installation and its failed summary tests are below. Confirm the new phone checks, the five fixed transcript scenarios and the three-voice audio test separately. An opt-in local audit compares raw captions with previously stored counts. No meeting data belongs in this log.
+
+The updated pipeline seals speaker labels before notes, validates citations individually and can backfill explicit tasks before the results screen opens. Speaker timing accepts only equivalent whitespace and canonical Unicode. A topic retry can ask the local model to rank condensed, source-checked findings. No count or synthetic example establishes live accuracy.
+
+## Previous S25 candidate
+
 19 December 2026, 17:00 IST. The first revision after 2aec4b2 is installed on the S25. Seven models verified. 56/56 UI, storage, scoring and timing checks passed, along with 216 Kotlin tests and 115 host tests. **Summary quality failed.** Both video controls recovered the task, time, open owner and decision, but neither produced a verified discussion point. The transcript-only request also returned zero points. The two obligation controls returned two tasks apiece and recaps from outcomes. These are fixed transcripts. Live task recall remains unresolved.
 
 The previously submitted GitLab main af211051 and GitHub 2aec4b2 have identical trees. The public HTML, PDF and six-slide PowerPoint open. Only the synthetic demonstration is public.

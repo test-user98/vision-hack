@@ -29,6 +29,16 @@ internal class SummaryCoverage(turns: List<Turn>) {
     private val rise = Regex("""\b(?:rose|rise[sn]?|rising|grew|went up|higher|increas(?:e[sd]?|ing)|rais(?:e[sd]?|ing))\b""")
     private val fall = Regex("""\b(?:fell|falls?|falling|dropped|went down|lower|decreas(?:e[sd]?|ing)|reduc(?:e[sd]?|ing))\b""")
     private val amount = Regex("""\d+(?:[.,]\d+)*%?""")
+    private val numberReply = Regex(
+        """(?:by |to |at )?[₹£$€]?\d+(?:[.,:]\d+)*(?:%| percent|\s*[ap]\.?m\.?)?(?: instead)?[.!।]*""",
+        RegexOption.IGNORE_CASE)
+    private val qualifier = Regex(
+        """^(?:if|unless|provided|subject to|only if|not|never|agar|nahin?|नहीं|अगर)\b""", RegexOption.IGNORE_CASE)
+    private val pronoun = Regex("""^(?:it|they|that|this|these|those)\b""")
+    private val denial = Regex("""\b(?:never|not|no longer|nahin?|nhi|नहीं|नही)\b|n['’]t\b""")
+    private val dispute = Regex(
+        """(?:(?:but|actually|no)[, ]+){0,2}(?:it|this|that)(?: is|['’]s) (?:incorrect|wrong|false|not correct|not true)[.!।]*""",
+        RegexOption.IGNORE_CASE)
 
     private fun terms(text: String) =
         token.findAll(text.lowercase()).map { it.value }.filterNot { it in filler }.toSet()
@@ -40,19 +50,25 @@ internal class SummaryCoverage(turns: List<Turn>) {
         val later = reply.lowercase()
         val opposite = (rise.containsMatchIn(claim) && fall.containsMatchIn(later)) ||
             (fall.containsMatchIn(claim) && rise.containsMatchIn(later))
+        val revised = adjacent && revision.containsMatchIn(later)
+        val refersBack = revised && pronoun.containsMatchIn(later.replaceFirst(revision, "").trimStart(' ', ','))
+        if (refersBack && denial.containsMatchIn(claim) != denial.containsMatchIn(later)) return true
         val before = amount.findAll(claim).map { it.value }.toList()
         val after = amount.findAll(later).map { it.value }.toList()
         if (!opposite && (before.isEmpty() || after.isEmpty() || before == after)) return false
         val shared = terms(claim).intersect(terms(later)).filter { it.first().isLetter() }
-        return shared.size >= 2 || (adjacent && revision.containsMatchIn(later) &&
-            (shared.isNotEmpty() || terms(later).any { it == "it" || it == "that" }))
+        return shared.size >= 2 || refersBack || (revised && shared.isNotEmpty())
     }
 
     // Unlike editable actions, points have no "replaces" handle in later prompts. Check the
     // complete timeline on both passes, even when the boundary splits a correction from its source.
-    fun supported(point: Fact, source: List<Turn>): Boolean {
+    fun supported(point: Fact, cited: List<Turn>): Boolean {
+        val source = cited.filter { it.id in point.evidence }
         if (source.isEmpty() || source.any { it.id !in positions }) return false
         val start = positions.getValue(source.first().id)
+        val prior = ordered.getOrNull(start - 1)
+        if (prior != null && source.first().startMs - prior.endMs in 0L..1_200L &&
+            Grounding.qualifiesNext(prior.text)) return false
         // Adjacent prompt rows can be separated by an audio-only overlap or a skipped passage.
         val offset = offsets.getValue(source.first().id)
         if (source.indices.any { offsets[source[it].id] != offset + it }) return false
@@ -60,7 +76,25 @@ internal class SummaryCoverage(turns: List<Turn>) {
         if (withdrawals.any { i ->
                 i >= start && Grounding.withdrawsClaim(ordered[i].text, point.text, immediate = i == end + 1)
             }) return false
-        val replies = listOfNotNull(ordered.getOrNull(end + 1))
+        val next = ordered.getOrNull(end + 1)
+        val replies = mutableListOf<Turn>()
+        if (next != null) replies += next
+        if (next != null && next.startMs - ordered[end].endMs in 0L..8_000L) {
+            val line = next.text.trim()
+            if (dispute.matches(line)) return false
+            if (ordered[end].text.trimEnd().lastOrNull() !in setOf('.', '?', '!', '।') &&
+                qualifier.containsMatchIn(line)) return false
+            if (revision.containsMatchIn(line)) {
+                val rest = line.replaceFirst(revision, "").trim(' ', ',', '.', '!', '।')
+                val replacement = if (rest.isNotEmpty()) rest else ordered.getOrNull(end + 2)
+                    ?.takeIf { it.startMs - next.endMs in 0L..1_200L }
+                    ?.text?.trim()
+                if (replacement != null) {
+                    if (amount.containsMatchIn(point.text) && numberReply.matches(replacement)) return false
+                    if (rest.isEmpty()) replies += next.copy(text = "Correction $replacement")
+                }
+            }
+        }
         if (replies.any { corrected(point.text, it.text, adjacent = true) } ||
             corrections.any { i -> i > end + 1 && corrected(point.text, ordered[i].text, adjacent = false) })
             return false

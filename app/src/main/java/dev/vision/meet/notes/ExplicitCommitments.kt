@@ -79,12 +79,29 @@ internal object ExplicitCommitments {
         """\b(?:not|never|cancel|instead|actually|correction|change|changed|move|moved|postpone|postponed|won['’]t|can['’]t|cannot|no longer)\b|नहीं""",
         RegexOption.IGNORE_CASE,
     )
+    // A later compliment about one or more objects isn't a correction. Recognise only
+    // a whole, positive clause. Another sentence, uncertainty or a new date disqualifies it.
+    private const val NOUN = """(?:(?:the|our|your) )?[a-z]+"""
+    private val praise = Regex(
+        """actually[, ]+$NOUN(?: and $NOUN)* (?:is|are|looks?|sounds?) (?:really |very )?""" +
+            """(?:good|great|excellent|helpful|useful|fantastic)[.!]*""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun Turn.uncertainPromise() = (overlap || speaker.isNullOrBlank()) &&
+        text.trimStart().startsWith("I will ", ignoreCase = true)
 
     private fun explicit(turn: Turn, following: Turn?): Fact? {
-        if (turn.overlap || turn.text.length > 180) return null
-        return extract(turn, following)?.takeUnless {
-            it.review || (it.due != null && !supportedDue.matches(it.due))
+        if (turn.text.length > 180 || (turn.overlap && !turn.uncertainPromise())) return null
+        val fact = extract(turn, following) ?: return null
+        if (fact.due != null && !supportedDue.matches(fact.due)) return null
+        // A complete first-person promise is useful even when the voice is unknown.
+        // Require its own source and leave identity for the listener to resolve.
+        if (turn.uncertainPromise() && fact.type == FactType.ACTION && fact.evidence == listOf(turn.id)) {
+            if (deadline.containsMatchIn(turn.text.trim().trimEnd('.', '।')) && fact.due == null) return null
+            return fact.copy(review = true, owner = null)
         }
+        return fact.takeUnless { it.review }
     }
 
     // Transliteration can expose a promise cue without proving the rest of the sentence.
@@ -95,7 +112,7 @@ internal object ExplicitCommitments {
             taskWords(it) == taskWords(proposedText)
         }?.review == false
         val action = explicit(reading, null) ?: return false
-        return action.type == FactType.ACTION && taskWords(action) == taskWords(proposedText)
+        return !action.review && action.type == FactType.ACTION && taskWords(action) == taskWords(proposedText)
     }
 
     internal fun taskVerb(text: String) = text.lowercase() in verbs
@@ -126,10 +143,11 @@ internal object ExplicitCommitments {
             val fact = if (candidate != null && actionCitations[source] == 1 &&
                 candidate.evidence.drop(1).none(actionCitations::containsKey))
                 completeAction(original, candidate) else original
-            val unclearOwner = fact.owner?.let(::invalidOwner) == true
             // Extra citations may themselves contain a refusal, reassignment or a second change.
             // Start from the independently matched commitment, skipping only a verified correction.
             val cited = fact.evidence.mapNotNull(positions::get)
+            val uncertain = fact.type == FactType.ACTION && cited.any { ordered[it].uncertainPromise() }
+            val unclearOwner = uncertain || fact.owner?.let(::invalidOwner) == true
             val statements = cited.flatMap(perTurn::get)
             val anchor = statements.singleOrNull {
                 it.type == fact.type && taskWords(it) == taskWords(fact)
@@ -147,7 +165,14 @@ internal object ExplicitCommitments {
                 } == true -> cited.first()
                 else -> cited.maxOrNull()
             }
-            val conflict = last?.let { dispute(fact, it, ordered, perTurn) }
+            // A draft may already cite the speaker's refusal. In that case the forward
+            // scan begins too late to encounter it.
+            val refusal = cited.zipWithNext().firstNotNullOfOrNull { (from, to) ->
+                val reply = ordered[to]
+                reply.id.takeIf { to == from + 1 && reply.startMs - ordered[from].endMs in 0L..8_000L &&
+                    HindiCommitments.withdraws(fact, reply) }
+            }
+            val conflict = refusal ?: last?.let { dispute(fact, it, ordered, perTurn) }
             if (unclearOwner || conflict != null) fact.copy(
                 owner = fact.owner.takeUnless {
                     unclearOwner || conflict?.let(positions::get)?.let { i ->
@@ -220,6 +245,7 @@ internal object ExplicitCommitments {
             }
             if (Grounding.withdrawsClaim(line, fact.text, immediate = adjacent)) return later.id
             if (adjacent) {
+                if (later.startMs >= turns[last].endMs && HindiCommitments.withdraws(fact, later)) return later.id
                 if (SpokenObligations.retractsOrder(fact, line) || SpokenObligations.deniesTime(fact, line)) return later.id
                 // A verified correction to a different task in the same caption is not a dispute.
                 if (candidates[last].any { it.evidence.last() == later.id && !sameWork(fact, it) }) {
@@ -235,7 +261,8 @@ internal object ExplicitCommitments {
             }
             adjacent = adjacent && acknowledgement.matches(line)
             if (candidates[i].any { sameWork(fact, it) && it.due != fact.due }) return later.id
-            if (change.containsMatchIn(line) && subject(line).any(topic::contains)) return later.id
+            if (change.containsMatchIn(line) && subject(line).any(topic::contains) &&
+                !(later.startMs - turns[last].endMs > 8_000L && praise.matches(line))) return later.id
         }
         return null
     }

@@ -58,17 +58,19 @@ class LocalNotes(
                     return@withContext Engine(config).use { engine ->
                         engine.initialize()
                         var constrained = true
-                        fun ask(prompt: String, summary: Boolean): String {
+                        fun ask(prompt: String, summary: Boolean, pick: Boolean = false): String {
                             ensureActive()
-                            val instruction = if (summary) NotesPipeline.SUMMARY else NotesPipeline.INSTRUCTION
-                            val schema = if (summary) NotesPipeline.SUMMARY_SCHEMA else NotesPipeline.SCHEMA
+                            val instruction = if (pick) TopicSelection.INSTRUCTION else
+                                if (summary) NotesPipeline.SUMMARY else NotesPipeline.INSTRUCTION
+                            val schema = if (pick) TopicSelection.SCHEMA else
+                                if (summary) NotesPipeline.SUMMARY_SCHEMA else NotesPipeline.SCHEMA
                             fun decode(format: ResponseFormat?): String {
                                 val settings = ConversationConfig(
                                     systemInstruction = Contents.of(instruction),
                                     samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 0.0),
                                     thinkingConfig = ThinkingConfig(enableThinking = false),
                                     enableResponseFormat = format != null,
-                                    maxOutputToken = if (summary) 192 else 512,
+                                    maxOutputToken = if (pick) 24 else if (summary) 192 else 512,
                                 )
                                 // Each request has a fresh KV cache. The weights are loaded only once.
                                 return engine.createConversation(settings).use {
@@ -90,8 +92,16 @@ class LocalNotes(
                             return decode(null)
                         }
                         val pipeline = NotesPipeline(onEvent)
+                        fun withSummary(facts: List<Fact>): List<Fact> = try {
+                            TopicSelection.recover(turns, facts, onEvent) { ask(it, true, pick = true) }
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            onEvent("TOPIC_INVALID")
+                            facts
+                        }
                         // A saved-transcript request never regenerates tasks or touches the recogniser.
-                        if (summaryOnly) return@use pipeline.summarise(turns) { ask(it, true) }
+                        if (summaryOnly) return@use withSummary(pipeline.summarise(turns) { ask(it, true) })
                         val candidates = try {
                             pipeline.extract(turns, startedAt, summary = { prompt ->
                                 try {
@@ -118,7 +128,7 @@ class LocalNotes(
                                 onEvent("VALIDATION_FAILED")
                             }
                         }
-                        facts
+                        withSummary(facts)
                     }
                 } catch (cancel: CancellationException) {
                     throw cancel

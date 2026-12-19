@@ -241,18 +241,38 @@ class PipelineTest {
         assertTrue(f.facts.single().review)
     }
 
-    @Test fun invalidEvidenceOrDuplicateIdsPreventPartialPublicationOfBatch() = runTest {
+    @Test fun discardOnlyInvalidCitationsAndEveryAmbiguousId() = runTest {
         for (bad in listOf(
             action.copy(id = 2, evidence = emptyList()),
             action.copy(id = 2, evidence = listOf(labelled.id, raw.id)),
-            action.copy(text = "Duplicate ID"),
+            action.copy(id = 2, evidence = listOf(labelled.id, labelled.id)),
+            action.copy(id = 2, text = " "),
+            action.copy(id = -1),
         )) {
             val f = Fixture().apply { extract = { listOf(action, bad) } }
             f.replay()
-            f.assertWarned("NOTES_FAILED")
-            assertTrue(f.facts.isEmpty())
+            assertEquals(listOf(action), f.facts)
+            assertEquals(listOf(1L), f.timing("INVALID_FACT_COUNT"))
             assertEquals(listOf(labelled), f.labels)
         }
+        val f = Fixture().apply { extract = { listOf(action, action.copy(text = "Duplicate ID")) } }
+        f.replay()
+        f.assertWarned("NOTES_FAILED")
+        assertTrue(f.facts.isEmpty())
+        assertEquals(listOf(2L), f.timing("INVALID_FACT_COUNT"))
+    }
+
+    @Test fun completeLabelsAreMarkedBeforeEvenAFailedNotesPass() = runTest {
+        val f = Fixture()
+        f.extract = {
+            assertEquals(listOf(labelled), f.labels)
+            val marker = f.updates.single { it.kind == Update.Kind.LABELS_COMPLETE }
+            assertEquals(1L, marker.value)
+            assertTrue(f.updates.indexOf(marker) > f.updates.indexOfLast { it.kind == Update.Kind.LABEL })
+            error("synthetic")
+        }
+        f.replay()
+        f.assertWarned("NOTES_FAILED")
     }
 
     @Test fun overlapOrUnsupportedOwnershipTriggersReviewEvenWithValidIds() = runTest {

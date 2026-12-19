@@ -22,8 +22,7 @@ internal class MeetingRun(private val context: Context, private val hub: Control
     private val store = hub.store
     private val warnings = linkedSetOf<String>()
     private val spoken = mutableListOf<Turn>()
-    private val labelled = mutableListOf<Turn>()
-    private val notes = mutableListOf<Fact>()
+    private val delivered = DeliveredNotes()
     private var waitingForTextSince: Long? = null
     private var complete = false
     private var audioProblem = false
@@ -225,8 +224,9 @@ internal class MeetingRun(private val context: Context, private val hub: Control
                     }
                 }
             }
-            Update.Kind.LABEL -> labelled.add(requireNotNull(event.turn))
-            Update.Kind.FACT -> notes.add(requireNotNull(event.fact))
+            Update.Kind.LABEL -> delivered.label(requireNotNull(event.turn))
+            Update.Kind.LABELS_COMPLETE -> delivered.seal(event.value)
+            Update.Kind.FACT -> delivered.draft(requireNotNull(event.fact))
             Update.Kind.PROGRESS -> edit(id) { it.copy(meeting = it.meeting.copy(message = event.text)) }
             Update.Kind.WARNING -> {
                 warnings += event.text
@@ -244,12 +244,16 @@ internal class MeetingRun(private val context: Context, private val hub: Control
 
     private suspend fun finish(meeting: Meeting, previous: Detail?, stoppedAt: Long) {
         val id = meeting.id
-        val turns = if (complete && labelled.isNotEmpty()) labelled else spoken
-        val confirmed = if (complete) notes.toList() else emptyList()
+        val (labelled, confirmed) = delivered.finish(complete)
+        val turns = labelled.ifEmpty { spoken.toList() }
+        val unfinishedTranscript = previous == null && labelled.isEmpty() && spoken.isNotEmpty()
+        if (unfinishedTranscript && warnings.isEmpty()) warnings += "Transcript incomplete. Retry from the saved audio."
         if (turns.isEmpty() && warnings.isEmpty()) warnings += "No clear speech was detected."
         val keepPrior = keepExistingResult(previous, complete, labelled, confirmed, warnings.isNotEmpty())
         if (audioProblem) warnings += "Check the affected part of the recording."
-        val saved = finishState(meeting, previous, keepPrior, complete, warnings)
+        val result = finishState(meeting, previous, keepPrior, complete, warnings)
+        // A raw checkpoint stays playable, but reopening must not infer tasks from half a meeting.
+        val saved = if (unfinishedTranscript) result.copy(stage = Stage.INTERRUPTED) else result
         withContext(NonCancellable) {
             var retainedPrior = keepPrior
             var committed = saved
@@ -263,6 +267,12 @@ internal class MeetingRun(private val context: Context, private val hub: Control
                 store.save(committed)
             }
             if (retainedPrior) trace(id, "RETRY_RETAINED")
+            // Run the same guarded, append-only recovery as Open before the first display.
+            // A failed recovery must never undo the already committed transcript or notes.
+            val recoveryFailed = !retainedPrior && labelled.isNotEmpty() &&
+                confirmed.none { it.type == FactType.ACTION } && runCatching {
+                    store.recoverActions(id, reviewOnly = true)
+                }.isFailure
             // A retry can preserve corrections or suppress rejected claims. Count the saved outcome.
             val retained = if (retainedPrior) previous?.turns.orEmpty() else turns
             val gaps = retained.count { it.audioOnlyOverlap }
@@ -274,6 +284,7 @@ internal class MeetingRun(private val context: Context, private val hub: Control
             // A display refresh failure must not overwrite the successfully committed result.
             try {
                 hub.show(id)
+                if (recoveryFailed) hub.notice("Could not check for missed tasks. Your saved notes are still here.")
                 if (retainedPrior && complete && warnings.isEmpty()) {
                     hub.notice("The new result was less certain. Your earlier notes are still here.")
                 }

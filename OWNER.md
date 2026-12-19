@@ -1,13 +1,13 @@
 # Minutes · build status
 
 **Milestone 4 of 5 · Build and phone verification**  
-Updated 19 December 2026, 17:00 IST. The [interactive demo](https://minutes-visionhack.vercel.app/), [PDF](https://minutes-visionhack.vercel.app/Minutes-Demo.pdf) and [PowerPoint](https://minutes-visionhack.vercel.app/Minutes-Demo.pptx) use fictional examples. GitLab af211051 contains the same files as GitHub 2aec4b2. The current test build is newer.
+Updated 19 December 2026, 17:11 IST. The [interactive demo](https://minutes-visionhack.vercel.app/), [PDF](https://minutes-visionhack.vercel.app/Minutes-Demo.pdf) and [PowerPoint](https://minutes-visionhack.vercel.app/Minutes-Demo.pptx) use fictional examples. GitLab af211051 contains the same files as GitHub 2aec4b2. The current test build is newer.
 
 **Show this first** · After Stop, open **Notes & tasks**. Read Summary, then use **To-dos** for the owners and deadlines. Tap a timestamp to hear the recording. A missing highlight can fall back to the decisions and tasks shown below it. On normal reopen an actionless meeting is checked for explicit tasks without re-running speech recognition. Human rejections and disputed words are respected.
 
 **Check an interruption** · In Transcript, **Voices overlap · listen** marks gaps without recognised speech. Play the clip and use Add action if needed. Two labels describe the voices active in the interval. The microphone still captures one mixed track. The recorder cannot promise two complete transcripts of simultaneous voices.
 
-**Next phone check** · Listen to the sources for incomplete tasks in To-dos. If no outcome qualifies for Summary, look for Highlights to check. Test a fresh, unplugged, bilingual three-person meeting before claiming readiness. The offline app never sends email or backs up recordings.
+**Next phone check** · The latest candidate passed 251 JVM and 120 host tests. Test 58 device cases, five transcript controls and the three-voice audio path including a late arrival. Listen to the sources for incomplete tasks in To-dos. If no topic qualifies for Summary, try Summarise transcript. It preserves tasks and recordings. Highlights to check are source excerpts. Test a fresh, unplugged, bilingual three-person meeting before claiming readiness. The offline app never sends email or backs up recordings.
 
 | Milestone | Result |
 | --- | --- |
