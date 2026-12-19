@@ -6,17 +6,17 @@ Continue the Vision Hack build in the vision-hack checkout, branch main. Read th
 
 ## Running now
 
-19 Dec 2026, 13:18 IST. The seven default models and runtime passed file verification on the Mac. Corretto, SDK 36, build tools and ADB are installed. The local build passed. The Mac installer reported launched and 7/7 model files verified on the phone at 13:18:01 IST. GitHub run 50460124312 passed compilation, JVM tests and the merged APK permission gate on f432e7a. Check .local/speech-setup.log, .local/notes-setup.log and .tools/sdk. External PIDs are unavailable from the restricted shell. Runtime measurements on the phone are outstanding.
+19 Dec 2026, 13:33 IST. GitHub main and the initial S25 install were verified at c070144. [CI 50461749644](https://github.com/test-user98/vision-hack/actions/runs/50461749644) passed. All five real unpaced replays produced transcripts. None produced a summary. Review the [baseline and limitations](tools/evaluation.md#first-s25-baseline) before claiming the demo works. The next build adds structured decoding, a brief summary retry, explicit commitment checks, speaker count retry and stricter phone measurements.
 
 ## Queued
 
-1. Verify .local/deployment.json and review .local/rehearsal.log for numeric-only results. The shell cannot access the ADB socket directly.
-2. Rehearse cold restart, speaker overlap, review, replay and deletion offline.
-3. Publish the follow-up changes, then verify the new CI run. Never force push. Follow [acceptance criteria](rollout.md) before calling the product ready.
+1. Run the new synthetic notes check, bilingual replay and paced five-minute replay. Inspect the numeric-only results in .local/phone-check.log. Keep the old .local/rehearsal.log separate.
+2. If summary, citation, ownership or speaker checks fail, investigate diagnostic counters before judging accuracy. Investigate on the handset without exporting private data.
+3. Rehearse cold restart, microphone, speaker overlap, review, replay and deletion unplugged in airplane mode. Follow [acceptance criteria](rollout.md). Verify publication and CI after each handoff.
 
 ## Evidence
 
-The first 14 commits reached GitHub. Check local main and origin for subsequent commits. All five supplied WAV files passed the offline container and signal checks. The additional device replay test has passed independent source review. The optional extra speech encoder is excluded from the first installation. Samsung exposes MTP and an ADB interface. Independent reviews covered the adapters, coordinator, UX, Room and host utilities. 50 host tests passed, including mock deployment and isolated Git handoff. 53 JVM tests passed in the full local Android build. 22 instrumentation tests compiled, including an opt-in model replay. No Android test execution is implied. The Mac-only speech and speaker measurements are in tools/evaluation.md.
+The Mac installer checked seven files on the phone before launch. The original local Gradle build passed 53 JVM tests. Both APKs lack Internet permission. The latest direct Kotlin compile, using cached dependencies and already generated Room code, passed 79 JVM tests. 57 Python tests passed. Hardware acceptance remains open. Private recordings and weights are excluded from Git and CI. The optional 160 ms speech encoder remains uninstalled.
 
 ## Blockers
 

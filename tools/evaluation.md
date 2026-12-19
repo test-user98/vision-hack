@@ -65,3 +65,30 @@ The two-minute bilingual input produced only Devanagari text tokens in automatic
 
 
 The same five recordings also exercised local pyannote segmentation and TitaNet embeddings separately. The Mac used two CPU threads. Processing took 9.25 seconds plus 0.10 seconds of model startup and peaked at 460 MiB process RSS. All 369 embeddings were finite and nonzero. In a separate five-minute run the model estimated 237.7 seconds of speech, including 11.3 seconds of overlapping voices. This measures signal processing before speaker clustering. It does not verify attribution or simultaneous word recovery.
+
+## First S25 baseline
+
+At c070144 the handset ran five unpaced replays from app-private temporary files. All five produced a transcript. None produced a summary point. A dash means the notes stage did not complete normally. Samples include the model runtime in the instrumentation process, which differs from running the recorder and interface alongside the isolated inference process.
+
+| Clip | Duration | ASR | Speaker pass | Notes | Labels | Facts for review | Mean / peak PSS (GiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 60 s | 12.67 s | 2.88 s | 10.79 s | 4 | 1 action | 0.85 / 1.37 |
+| 2 | 120 s | 26.96 s | 3.91 s | — | 9 | 0 | 0.88 / 1.37 |
+| 3 | 120 s | 30.17 s | 6.66 s | — | 1 | 0 | 0.79 / 1.37 |
+| 4 | 300 s | 68.76 s | 14.67 s | — | 12 | 0 | 0.84 / 1.42 |
+| 5 | 480 s | 102.56 s | 16.27 s | 9.68 s | 20 | 1 decision | 0.80 / 1.39 |
+
+ASR took 241.109 seconds for 1,080 seconds of audio. The observed runtime provides headroom for streaming. Speed alone does not establish intelligibility, latency or readiness. In unpaced mode the clock starts when all samples are already present. Do not use its after_stop_ms as a live result.
+
+### Changes being evaluated
+
+- Constrain the local model to a structured output. If no supported summary point is available, try one shorter point-only request on the most substantial batch. Validate references, dates, assignments, corrections and withdrawals. A conservative rules pass checks explicit commitments and disputed actions. Counters reflect the combined product. Failed generation never invents a summary.
+- Try 0.71 for automatic speaker matching, with no fixed speaker limit. In an approximate Mac clustering sweep, moving from 0.50 to 0.71 reduced raw clusters on the five-minute clip from 12 to 5. It also increased conflicting local overlap assignments from 14 to 34 out of 1,046 frames there and from 25 to 498 out of 7,510 frames on the eight-minute clip. More people may be merged. Compare speaker assignments against real voices. The optional count on Regenerate applies to just that retry.
+- The synthetic check requires a summary, a decision, two owners with correct dates, an open action, valid citations and no stale or dropped item. It bypasses speech recognition. The audio checks require at least one point and report review status separately. Neither can verify the semantic accuracy of an arbitrary recording.
+- For paced replay, partial_lag_p95_ms estimates the 95th percentile from recogniser word onset to the first callback with the stable word. A revision restarts the changed suffix. Only aligned samples with nonnegative delays count. Compare partial_samples with words. This excludes screen rendering and uses the ASR model’s own timestamps. Measure real live latency against independent audio for acceptance.
+
+After installation, to check the synthetic meeting and only the five-minute clip in real time, use the matching debug packages and the original shortest-first order.
+
+```sh
+python3 tools/rehearse.py --directory "$HOME/Desktop/your-test-wavs" --quality --paced --fixture 4
+```

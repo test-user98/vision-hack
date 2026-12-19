@@ -22,6 +22,8 @@ After Java, the Android SDK and standard packs are installed, the successful pus
 
 Tap the tuning icon on Home. Leave the language on **Auto** for Hinglish. For a single-language meeting, choose **English** or **Hindi**. A hint can change the script and cause omissions in the other language. It applies only to future recordings and retries. The raw recording stays unchanged. To fix a wrong hint, return to Home, change it, reopen the meeting, then choose **Regenerate notes** in the meeting menu. Check the language used for a saved result under **Diagnostics**.
 
+If the same person appears under several labels, tap **Regenerate notes** and choose the number of people who actually spoke, from two to six. Leave it on **Auto** when unsure. This choice only affects that retry. It can merge voices and change labels. A failed retry preserves earlier results.
+
 ## Optional speech comparison
 
 The default streaming encoder uses a 560 ms window. To compare the 160 ms encoder on the same recording, run `python3 tools/speech_models.py --models-only --fast`, then `python3 tools/deploy.py --fast`. This requires another 658 MB on each device. Choose the 160 ms option under **On this phone**, then retry a saved meeting or start a new one. The processing profile stays fixed during capture. The window size is not the measured end-to-end caption latency.
@@ -43,6 +45,8 @@ The default streaming encoder uses a 560 ms window. To compare the 160 ms encode
 | `python3 tools/notes_models.py --output .models --verify-only` | Check the notes weights locally |
 | `./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest` | Run JVM tests and compile the app and instrumentation suite |
 | `./gradlew :app:connectedDebugAndroidTest` | Run Room and Compose checks on a dedicated, authorised test device |
+
+For the original five-clip development set, keep the test handset unlocked. Run `tools/phone-check.sh "$HOME/Desktop/your-test-wavs"` to install, check the known synthetic meeting, replay the third clip quickly, then feed the fourth at normal speed and exercise the UI and storage. This runs the test APK, can restart the application and does not publish code.
 
 For local WAV inputs, use the [private replay test](tools/evaluation.md#private-wav-rehearsal-on-android). Use a clean test device for the full instrumentation suite. Never run device tests over a private collection or an active meeting. Performance results require a real phone. [The rehearsal](rollout.md) and [scoring details](tools/evaluation.md) distinguish source tests from measured quality.
 
