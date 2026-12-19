@@ -4,10 +4,10 @@ Android meeting notes for an in-person conversation. Start manually or select an
 
 ## From a Mac to a phone
 
-Requirements include an ARM64 Android 12+ phone, a USB data cable, Python 3.9+, Homebrew, curl and unzip. Reserve several GB for the development toolchain and at least 2 GB on the phone. The first setup needs Internet on the **Mac**. Nothing from the meeting goes to a server.
+Requirements include an ARM64 Android 12+ phone, a USB data cable, Python 3.9+, curl, tar and unzip. Reserve several GB for the development toolchain and at least 2 GB on the phone. The first setup needs Internet on the **Mac**. Nothing from the meeting goes to a server.
 
 1. Enable Developer options and USB debugging, unlock the phone and connect USB. Keep the phone awake for the authorisation prompt.
-2. From this checkout run `./tools/setup-mac.sh && python3 tools/deploy.py`. Review the Android SDK licences. The setup uses OpenJDK 21, a private SDK under .tools, Gradle 8.13, and hash-checked Android and model files. For an existing compatible JDK, set JAVA_HOME. See .local/speech-setup.log and .local/notes-setup.log if downloads fail.
+2. From this checkout run `./tools/setup-mac.sh && python3 tools/deploy.py`. Review the Android SDK licences. The setup reuses a compatible JDK or verifies and extracts Amazon Corretto 21 into .tools. It uses a project-local Android SDK, Gradle 8.13, and hash-checked Android and model files. For an existing compatible JDK, set JAVA_HOME. See .local/speech-setup.log and .local/notes-setup.log if downloads fail.
 3. The deploy step runs the JVM tests, builds the debug APK, checks package permissions and installs on one USB device. It checks model hashes on both ends. Changes reuse matching models. For multiple phones use `python3 tools/deploy.py --serial SERIAL`. An active Minutes service blocks replacement. The debug installer needs Android's run-as facility.
 4. Open the on-device model panel and verify that all three components are installed. Allow microphone access. Calendar and notifications are optional. Keep app notifications enabled for the lock-screen Stop control.
 5. Disconnect USB, turn off Wi-Fi and enable airplane mode. Force-stop, reopen and hold a fresh meeting. Use fictional details and obtain consent. Disable USB debugging after development.

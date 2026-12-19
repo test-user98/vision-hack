@@ -2,7 +2,11 @@
 # Source-only wrapper. Cache the verified upstream jar in a project-local directory.
 set -euo pipefail
 cd "$(dirname "$0")"
-if [[ -z "${JAVA_HOME:-}" && -x /opt/homebrew/opt/openjdk@21/bin/java ]]; then
+if [[ -x .tools/jdk/Contents/Home/bin/javac ]]; then
+  export JAVA_HOME="$PWD/.tools/jdk/Contents/Home"
+elif [[ -z "${JAVA_HOME:-}" && -x /usr/local/opt/openjdk@21/bin/java ]]; then
+  export JAVA_HOME=/usr/local/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
+elif [[ -z "${JAVA_HOME:-}" && -x /opt/homebrew/opt/openjdk@21/bin/java ]]; then
   export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 fi
 if [[ -d .tools/sdk/platforms/android-36 ]]; then

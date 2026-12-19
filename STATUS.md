@@ -6,7 +6,7 @@ Continue the Vision Hack build in the vision-hack checkout, branch main. Read th
 
 ## Running now
 
-19 Dec 2026, 12:55 IST. The seven default models and runtime passed file verification on the Mac. The JDK and Android SDK are still unavailable. Check .local/speech-setup.log, .local/notes-setup.log and .tools/sdk. External PIDs are unavailable from the restricted shell. No user measurement is available from the phone yet.
+19 Dec 2026, 12:56 IST. The seven default models and runtime passed file verification on the Mac. Homebrew stopped with a checksum mismatch. The revised setup installs a verified Corretto JDK and SDK into .tools. Check .local/speech-setup.log, .local/notes-setup.log and .tools/sdk. External PIDs are unavailable from the restricted shell. No user measurement is available from the phone yet.
 
 ## Queued
 
