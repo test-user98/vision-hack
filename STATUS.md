@@ -6,7 +6,7 @@ Continue the Vision Hack build in the vision-hack checkout, branch main. Read th
 
 ## Running now
 
-19 December 2026, 14:38 IST. [GitHub CI 50467045729](https://github.com/test-user98/vision-hack/actions/runs/50467045729) passed for 6fe2362. The Mac built both APKs. The S25 verified all seven standard model files and passed 31/31 checks twice. The interrupted test pair was cleaned up before the second run. Minutes relaunched after all six scores and the known-answer check.
+19 December 2026, 14:49 IST. [GitHub CI 50467045729](https://github.com/test-user98/vision-hack/actions/runs/50467045729) passed for 6fe2362. The Mac built and installed be208f4. All seven models and all 31 phone checks passed. The installed APK has no Internet permission. The operator also confirmed a Google Calendar test event appeared in Minutes on the S25. The phone reads its local calendar after sync. Starting a recording from this event is a separate check.
 
 Auto with Distant voices produced 44.6% pooled WER versus 53.3% previously. English improved from 55.2% to 45.7%. Hinglish remained at 33.8%. See [evaluation](tools/evaluation.md) and the private .local/S25-results.md. Keep model promotion under human control.
 
@@ -14,17 +14,17 @@ Thumbs up completes a review. Thumbs down reveals **Edit transcript**. The last 
 
 ## Queued
 
-1. Rebuild matching packages before using [minutes-benchmark](skills/minutes-benchmark/SKILL.md). New test code binds paced and unpaced scoring to the same profile and separates overlapping from solo speech. Score both profiles on the same build. Compare incorrect names, dates, amounts and owners on held-out examples.
+1. Use the installed matching packages with [minutes-benchmark](skills/minutes-benchmark/SKILL.md). New test code binds paced and unpaced scoring to the same profile and separates overlapping from solo speech. Score both profiles on the same build. Compare incorrect names, dates, amounts and owners on held-out examples.
 2. Verify a fresh three-person five-minute meeting with the microphone in airplane mode, including interruptions and a change of deadline. Check what appears on screen and play evidence before correcting it.
 3. Test cold restart, lock screen and deletion. Measure battery, heat and a full 30-minute microphone session. See [acceptance criteria](rollout.md).
 
 ## Evidence
 
-92 host tests and 104 JVM tests passed for the tooling, retry timeout and transcript editing. The six fixed inputs passed preflight. Android instrumentation compiled against cached classes. Rebuild before using the new protocol. The earlier paced replay took 23.781 s after audio ended and gave a 1.049 s stable callback p95. It produced one point for review. No new profile timing or microphone results are implied. The endurance simulation tested PCM writing only.
+92 host tests and 104 JVM tests passed for the tooling, retry timeout and transcript editing. The six fixed inputs passed preflight. The updated phone tests include suffix entry, rating behaviour, playback and recovery. A second run on 6fe2362 reproduced all six word error counts. It processed speech at 4.76×. The earlier paced replay took 23.781 s after audio ended and gave a 1.049 s stable callback p95. It produced one point for review. No new profile timing or microphone results are implied. The endurance simulation tested PCM writing only.
 
 ## Blockers
 
-The shell denies the ADB socket, external network downloads and writes to the original Git metadata. The connected GitHub integration has read-only access. The Mac terminal has completed the initial installation. Use the local-only import option for the phone update. GitLab setup is deferred by request. Cloud access stays outside the app.
+The shell denies the ADB socket, external network downloads and writes to the original Git metadata. The connected GitHub integration has read-only access. The Mac terminal completed the installation. Check the destination URL before any publication. An account home page does not identify a GitLab project. Cloud access stays outside the app.
 
 ## Standing rules
 
