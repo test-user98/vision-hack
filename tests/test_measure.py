@@ -19,7 +19,7 @@ from tools import deploy, measure, rehearse
 def response(**changes):
     row = dict.fromkeys(measure.SCORES, 0)
     row.update(ok=1, duration_ms=100, asr_ms=25, diarization_ms=10, ref_words=1, hyp_words=1,
-               ref_speakers=1, hyp_speakers=1, speaker_00=1)
+               ref_speakers=1, hyp_speakers=1, speaker_00=1, solo_ref_words=1)
     row.update(changes)
     return (f"INSTRUMENTATION_STATUS: scores={json.dumps(row)}\n"
             "INSTRUMENTATION_STATUS_CODE: 0\nINSTRUMENTATION_CODE: -1\n")
@@ -97,7 +97,8 @@ class MeasureTest(unittest.TestCase):
             return response(unknown="PRIVATE")
         modes = dict(english=int(self.english), recall=int(self.recall))
         if isinstance(json.loads(self.uploads[-1]), dict):
-            return response(duration_ms=len(self.uploads[-2]) // 32, ref_speakers=0, speaker_00=0, **modes)
+            return response(duration_ms=len(self.uploads[-2]) // 32, ref_speakers=0,
+                            speaker_00=0, solo_ref_words=0, **modes)
         return response(duration_ms=len(self.uploads[-2]) // 32, ok=int(self.issue != "failed"), **modes)
 
     def call(self, *args, expected=0):
@@ -139,6 +140,7 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(self.uploads[0], self.samples * 2)
         self.assertEqual((row["fixture"], row["ref_speakers"], row["hyp_speakers"]), (7, 0, 1))
         self.assertEqual(sum(row[k] for k in measure.MATRIX), 0)
+        self.assertEqual(sum(row[k] for k in measure.DELETION_SPLIT), 0)
         self.assertEqual(len(self.removed), 1)
 
     def test_reference_mode_must_match_scores_and_text_schema(self):
@@ -179,6 +181,11 @@ class MeasureTest(unittest.TestCase):
 
     def test_older_apk_or_mismatched_mode_never_counts_as_an_experiment(self):
         clip = rehearse.fixtures(self.root)[0]
+        previous = response()
+        values = json.loads(previous.split("scores=")[1].splitlines()[0])
+        legacy = {k: v for k, v in values.items() if k not in measure.DELETION_SPLIT}
+        with self.assertRaisesRegex(rehearse.Refused, "Rebuild"):
+            measure.scores(previous.replace(json.dumps(values), json.dumps(legacy)), clip)
         old = response().replace(', "recall": 0', '').replace('"recall": 0, ', '')
         self.assertNotIn('"recall"', old)
         for raw in (old, response(recall=1), response(english=1), response(recall=2)):
@@ -227,6 +234,17 @@ class MeasureTest(unittest.TestCase):
         self.assertNotIn("PRIVATE", out)
         clip = rehearse.fixtures(self.root)[0]
         self.assertEqual(measure.scores(out, clip)["ref_words"], 1)
+        valid = dict(ref_words=4, hyp_words=2, deletions=2, ref_speakers=2, hyp_speakers=2, speaker_00=2, speaker_11=2,
+                     solo_ref_words=1, overlap_ref_words=3, solo_deletions=0, overlap_deletions=2)
+        self.assertEqual(measure.scores(response(**valid), clip)["overlap_deletions"], 2)
+        for change in (dict(solo_deletions=2, overlap_deletions=0), dict(solo_ref_words=0),
+                       dict(overlap_deletions=1), dict(overlap_ref_words=-1), dict(solo_ref_words="PRIVATE")):
+            with self.assertRaises(rehearse.Refused):
+                measure.scores(response(**{**valid, **change}), clip)
+        with self.assertRaises(rehearse.Refused):
+            measure.scores(response(ref_speakers=0, speaker_00=0, solo_ref_words=1), clip, timed=False)
+        with self.assertRaises(rehearse.Refused):
+            measure.scores(response(solo_ref_words=0, overlap_ref_words=1), clip)
         for invalid in (dict(speaker_00=0), dict(hyp_words=5), dict(asr_ms=-1),
                         dict(ref_speakers=2), dict(duration_ms=3), dict(ref_words=True), dict(speaker_36=1)):
             with self.assertRaises(rehearse.Refused):

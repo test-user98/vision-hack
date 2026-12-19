@@ -68,6 +68,8 @@ class RehearseTest(unittest.TestCase):
         self.deleted = []
         self.serial = ["-d"]
         self.paced = False
+        self.recall = False
+        self.english = False
         self.problem = None
         self.probes = 0
         self.device = None
@@ -115,16 +117,21 @@ class RehearseTest(unittest.TestCase):
                 self.assertFalse(self.uploads)
                 out = self.quality_response
             elif words[0] == "am":
-                self.assertEqual(words[:14], [
+                speech_args = ["-e", "hint", "en" if self.english else "auto"] if self.recall or self.english else []
+                if self.recall:
+                    speech_args.extend(["-e", "preset", "recall"])
+                self.assertEqual(words[:14 + len(speech_args)], [
                     "am", "instrument", "-w", "-r", "-e", "class", rehearse.TEST_CLASS,
                     "-e", "fixture", self.token, "-e", "paced", str(self.paced).lower(),
-                    "dev.vision.meet.test/androidx.test.runner.AndroidJUnitRunner",
+                    *speech_args, "dev.vision.meet.test/androidx.test.runner.AndroidJUnitRunner",
                 ])
                 self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
                 self.assertGreaterEqual(kwargs["timeout"], 240)
                 if self.problem == "timeout":
                     raise subprocess.TimeoutExpired("PRIVATE_COMMAND", 240)
-                out = runner_output(len(self.uploads[-1]) // 32, int(self.paced))
+                out = runner_output(len(self.uploads[-1]) // 32, int(self.paced),
+                                    recall=int(self.recall) ^ int(self.problem == "wrong preset"),
+                                    english=int(self.english) ^ int(self.problem == "wrong hint"))
                 if self.problem == "wrong duration":
                     out = runner_output(duration=11)
                 if self.problem == "test failed":
@@ -226,7 +233,33 @@ class RehearseTest(unittest.TestCase):
         self.package = rehearse.KIT_APK
         records = self.run_cli("--kit")
         self.assertEqual(records[0]["ok"], 1)
+        self.assertEqual((records[0]["recall"], records[0]["english"]), (0, 0))
         self.assertEqual(len(self.uploads), 1)
+
+    def test_replay_profiles_are_explicit_and_handset_confirmed_in_both_modes(self):
+        for self.paced in (False, True):
+            for self.recall, self.english in ((False, False), (True, False), (False, True), (True, True)):
+                flags = [name for name, active in (("--paced", self.paced), ("--recall", self.recall),
+                                                    ("--english", self.english)) if active]
+                with self.subTest(flags=flags):
+                    row, = self.run_cli(*flags)
+                    self.assertEqual((row["paced"], row["recall"], row["english"]),
+                                     tuple(map(int, (self.paced, self.recall, self.english))))
+        self.assertEqual(len(set(self.deleted)), 8)
+
+    def test_wrong_handset_profile_rejects_kit_results_and_cleans_up(self):
+        self.package = rehearse.KIT_APK
+        self.recall = self.english = True
+        for self.problem in ("wrong hint", "wrong preset"):
+            self.assertEqual(self.run_cli("--kit", "--recall", "--english", expect=1), [])
+        self.assertEqual(len(set(self.deleted)), 2)
+
+    def test_stale_or_nonbinary_profile_fields_never_count_as_baseline(self):
+        clip = rehearse.inspect(self.file)
+        for raw in (runner_output(english=2), runner_output(recall=-1), runner_output(english=True),
+                    runner_output().replace('"recall": 0', '"unknown": 0')):
+            with self.assertRaises(rehearse.Refused):
+                rehearse.result(raw, clip, False)
 
     def test_installed_app_mismatch_stops_before_audio_and_instrumentation(self):
         self.problem = "wrong APK"

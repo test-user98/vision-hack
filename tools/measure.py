@@ -2,6 +2,8 @@
 """Score referenced WAVs on the installed debug app. Build :app:assembleDebugAndroidTest first.
 
 Only numeric error counts, timings and a speaker matrix return over USB.
+Timed deletion counts use other voices active at the reference word midpoint.
+Untimed references have zero solo and overlap counters regardless of WER.
 An adjacent .sha256.json pins original fixture IDs to PCM digests. Otherwise
 indices are one-based, shortest first, exactly as in tools/rehearse.py.
 """
@@ -28,10 +30,11 @@ else:
 
 TEST = "dev.vision.meet.ReferenceReplayTest"
 MATRIX = tuple(f"speaker_{row}{column}" for row in range(4) for column in range(6))
+DELETION_SPLIT = frozenset({"solo_ref_words", "solo_deletions", "overlap_ref_words", "overlap_deletions"})
 SCORES = frozenset("""
     ok duration_ms asr_ms diarization_ms ref_words hyp_words substitutions deletions
     insertions ref_speakers hyp_speakers recall english
-""".split()).union(MATRIX)
+""".split()).union(MATRIX, DELETION_SPLIT)
 
 
 def unique_keys(pairs):
@@ -116,6 +119,19 @@ def command(token, english, recall=False):
     return rehearse.filtered_command(TEST, extras, "scores", SCORES)
 
 
+def valid_deletion_split(row, timed):
+    """Untimed speech has no acoustic breakdown. Missing counters are never interpreted as zero."""
+    if not DELETION_SPLIT.issubset(row):
+        return False
+    if not timed:
+        return all(row[key] == 0 for key in DELETION_SPLIT)
+    return (0 <= row["solo_deletions"] <= row["solo_ref_words"]
+            and 0 <= row["overlap_deletions"] <= row["overlap_ref_words"]
+            and row["solo_ref_words"] + row["overlap_ref_words"] == row["ref_words"]
+            and row["solo_deletions"] + row["overlap_deletions"] == row["deletions"]
+            and (not row["overlap_ref_words"] or row["ref_speakers"] >= 2))
+
+
 def scores(output, clip, timed=True, recall=False, english=False):
     row = rehearse.read_metrics(output, "scores", SCORES)
     if row["recall"] != int(recall) or row["english"] != int(english):
@@ -124,6 +140,7 @@ def scores(output, clip, timed=True, recall=False, english=False):
         raise rehearse.Refused("Invalid benchmark counters or duration.")
     voices = sum(any(row[f"speaker_{r}{c}"] for c in range(6)) for r in range(4))
     if row["ok"] and (voices != row["ref_speakers"] or not row["ref_words"]
+                      or not valid_deletion_split(row, timed)
                       or not row["asr_ms"] or not row["diarization_ms"]
                       or sum(row[key] for key in MATRIX) != (row["ref_words"] if timed else 0)
                       or row["ref_words"] - row["deletions"] != row["hyp_words"] - row["insertions"]

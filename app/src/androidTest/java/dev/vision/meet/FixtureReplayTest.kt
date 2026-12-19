@@ -41,7 +41,16 @@ class FixtureReplayTest {
             require(pcm.isFile && pcm.canonicalFile == File(directory.canonicalFile, pcm.name))
             require(bytes in 32L..57_600_000L && bytes % 2L == 0L)
             stats.values["duration_ms"] = bytes / 32L
-            val models = Models.create(context, "balanced", stats::event)
+            val preset = args.getString("preset", "balanced")
+            val hint = args.getString("hint", "auto")
+            require(preset == "balanced" || preset == "recall")
+            require(hint == "auto" || hint == "en")
+            val profile = RunProfile(preset, SpeechHint.parse(hint)).key
+            // Echo the profile resolved by this build, not the host's requested flags.
+            val resolved = RunProfile.parse(profile)
+            stats.values["recall"] = if (resolved.blankPenalty == 1f) 1L else 0L
+            stats.values["english"] = if (resolved.hint == SpeechHint.ENGLISH) 1L else 0L
+            val models = Models.create(context, profile, stats::event)
             check(models.readiness().values.all { it })
             val input = if (paced) {
                 File(directory, "$id.paced.pcm").also {
@@ -126,6 +135,7 @@ class FixtureReplayTest {
             "parse_errors" to 0L, "invalid_rows" to 0L, "rejected_claims" to 0L,
             "reviewed_claims" to 0L, "format_fallbacks" to 0L, "summary_retries" to 0L,
             "native_errors" to 0L, "gpu_fallbacks" to 0L,
+            "recall" to 0L, "english" to 0L,
         )
 
         fun increment(key: String, by: Long = 1L) { values[key] = values.getValue(key) + by }

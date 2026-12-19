@@ -11,7 +11,11 @@ internal object ReferenceScore {
     private const val OTHER = VOICES
     private const val UNKNOWN = VOICES + 1
 
-    private data class WordSpan(val midpoint: Long, val row: Int, val count: Int, val overlap: Boolean)
+    private data class WordSpan(
+        val start: Long, val end: Long, val row: Int, val first: Int, val count: Int, val overlap: Boolean,
+    ) {
+        val midpoint = start + (end - start) / 2
+    }
 
     fun score(reference: List<Turn>, recognised: List<Turn>) = compare(ordered(reference), null, recognised)
 
@@ -34,8 +38,7 @@ internal object ReferenceScore {
             val before = expected.size
             appendWords(turn.text, expected, vocabulary)
             if (expected.size > before) {
-                val mid = turn.startMs + (turn.endMs - turn.startMs) / 2
-                spans += WordSpan(mid, row, expected.size - before, turn.overlap)
+                spans += WordSpan(turn.startMs, turn.endMs, row, before, expected.size - before, turn.overlap)
             }
         }
         val labels = mutableMapOf<String, Int>()
@@ -45,20 +48,46 @@ internal object ReferenceScore {
             if (!turn.overlap && !label.isNullOrBlank()) labels.getOrPut(label) { labels.size }
         }
         require(expected.size.toLong() * predicted.size <= 64_000_000L)
-        val errors = edits(expected.toIntArray(), predicted.toIntArray())
-        val matrix = attribution(spans.sortedBy { it.midpoint }, hyp, labels)
+        val byTime = spans.sortedBy { it.midpoint }
+        val overlap = overlapMask(spans, byTime, expected.size)
+        val errors = edits(expected.toIntArray(), predicted.toIntArray(), overlap)
+        val matrix = attribution(byTime, hyp, labels)
+        val overlapping = overlap.count { it }
+        val lostInOverlap = errors.overlapDel[predicted.size]
         return buildMap {
             put("ref_words", expected.size.toLong())
             put("hyp_words", predicted.size.toLong())
             put("substitutions", errors.sub[predicted.size].toLong())
             put("deletions", errors.del[predicted.size].toLong())
             put("insertions", errors.ins[predicted.size].toLong())
+            put("overlap_ref_words", overlapping.toLong())
+            put("overlap_deletions", lostInOverlap.toLong())
+            put("solo_ref_words", if (transcript == null) (expected.size - overlapping).toLong() else 0L)
+            put("solo_deletions", if (transcript == null) (errors.del[predicted.size] - lostInOverlap).toLong() else 0L)
             put("ref_speakers", spans.map { it.row }.distinct().size.toLong())
             put("hyp_speakers", labels.size.toLong())
             for (row in matrix.indices) for (col in matrix[row].indices) {
                 put("speaker_$row$col", matrix[row][col].toLong())
             }
         }
+    }
+
+    // Reference intervals are [start, end). Sweep midpoints in time order, writing the mask
+    // in edit order. The latest end per voice handles nested rows without counting self-overlap.
+    private fun overlapMask(ref: List<WordSpan>, spans: List<WordSpan>, size: Int): BooleanArray {
+        val mask = BooleanArray(size)
+        val until = LongArray(VOICES)
+        var next = 0
+        for (word in spans) {
+            while (next < ref.size && ref[next].start <= word.midpoint) {
+                val turn = ref[next++]
+                until[turn.row] = maxOf(until[turn.row], turn.end)
+            }
+            if (until.indices.any { it != word.row && until[it] > word.midpoint }) {
+                mask.fill(true, word.first, word.first + word.count)
+            }
+        }
+        return mask
     }
 
     private fun ordered(turns: List<Turn>): List<Turn> {
@@ -102,21 +131,26 @@ internal object ReferenceScore {
         val sub = IntArray(size)
         val del = IntArray(size)
         val ins = IntArray(size)
+        val overlapDel = IntArray(size)
         fun cost(j: Int) = sub[j] + del[j] + ins[j]
         fun take(j: Int, from: Row, k: Int) {
             sub[j] = from.sub[k]
             del[j] = from.del[k]
             ins[j] = from.ins[k]
+            overlapDel[j] = from.overlapDel[k]
         }
     }
 
     // Two rows, no per-cell object allocations. Resolve equal edit costs diagonally first.
-    private fun edits(ref: IntArray, hyp: IntArray): Row {
+    private fun edits(ref: IntArray, hyp: IntArray, overlap: BooleanArray): Row {
         var prev = Row(hyp.size + 1)
         var row = Row(hyp.size + 1)
         for (j in 1..hyp.size) prev.ins[j] = j
         for (i in 1..ref.size) {
             row.del[0] = i
+            // Count along the same optimal path. Never allocate a quadratic traceback matrix.
+            val lost = if (overlap[i - 1]) 1 else 0
+            row.overlapDel[0] = prev.overlapDel[0] + lost
             for (j in 1..hyp.size) {
                 val difference = if (ref[i - 1] == hyp[j - 1]) 0 else 1
                 val diagonal = prev.cost(j - 1) + difference
@@ -130,6 +164,7 @@ internal object ReferenceScore {
                     deletion <= insertion -> {
                         row.take(j, prev, j)
                         row.del[j]++
+                        row.overlapDel[j] += lost
                     }
                     else -> {
                         row.take(j, row, j - 1)

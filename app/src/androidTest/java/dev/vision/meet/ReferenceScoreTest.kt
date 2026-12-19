@@ -26,6 +26,11 @@ class ReferenceScoreTest {
         assertEquals(score["insertions"], untimed["insertions"])
         assertEquals(0L, untimed["ref_speakers"])
         assertEquals(0L, untimed.filterKeys { it.startsWith("speaker_") }.values.sum())
+        val untimedDeletion = ReferenceScore.transcriptOnly("one two", listOf(word(0, "one")))
+        assertEquals(1L, untimedDeletion["deletions"])
+        for (key in listOf("solo_ref_words", "solo_deletions", "overlap_ref_words", "overlap_deletions")) {
+            assertEquals(0L, untimedDeletion[key])
+        }
         assertThrows(IllegalArgumentException::class.java) { ReferenceScore.transcriptOnly("", predicted) }
         assertEquals(7L, score["speaker_00"])
         assertEquals(1L, ReferenceScore.score(listOf(word(1, "की")), listOf(word(1, "कि")))["substitutions"])
@@ -39,6 +44,29 @@ class ReferenceScoreTest {
         assertEquals(7L, result["speaker_00"])
         assertEquals(7L, ReferenceScore.score(ref, emptyList())["deletions"])
         assertEquals(7L, ReferenceScore.score(emptyList(), hyp)["insertions"])
+        assertEquals(1L, result["solo_deletions"])
+        assertEquals(0L, result["overlap_deletions"])
+
+        // A's first x meets B's inclusive start. Its second x falls at C's exclusive end.
+        // A's nested z cannot overlap its own voice. The two y tokens inherit one midpoint.
+        val crossing = listOf(
+            Turn(1, 0, 200, "x", "A"), Turn(2, 100, 140, "y y", "B"),
+            Turn(3, 200, 300, "x", "A"), Turn(4, 210, 220, "z", "A"),
+            Turn(5, 240, 250, "q", "C"),
+        )
+        val split = ReferenceScore.score(crossing.reversed(), listOf(word(0, "x z q")))
+        assertEquals(2L, split["solo_ref_words"])
+        assertEquals(4L, split["overlap_ref_words"])
+        assertEquals(3L, split["deletions"])
+        // A diagonal-first tie matches the later x, deleting the earlier overlapping one.
+        assertEquals(3L, split["overlap_deletions"])
+        assertEquals(0L, split["solo_deletions"])
+        val middle = ReferenceScore.score(crossing, listOf(word(0, "x x q")))
+        assertEquals(2L, middle["overlap_deletions"])
+        assertEquals(1L, middle["solo_deletions"])
+        val missing = ReferenceScore.score(crossing, emptyList())
+        assertEquals(4L, missing["overlap_deletions"])
+        assertEquals(2L, missing["solo_deletions"])
     }
 
     @Test fun optimisesAcrossAllVoicesRatherThanTakingTheLargestPairOrMatchingNames() {
@@ -53,7 +81,7 @@ class ReferenceScoreTest {
         assertEquals(0L, result["speaker_10"])
         assertEquals(2L, result["ref_speakers"])
         assertEquals(2L, result["hyp_speakers"])
-        assertEquals(31, result.size)
+        assertEquals(35, result.size)
     }
 
     @Test fun clippedBoundariesGapsCompetingTurnsAndExplicitOverlapAreHandled() {
@@ -84,6 +112,8 @@ class ReferenceScoreTest {
     @Test fun handlesEmptyAndPunctuationOnlyClipsAndBoundsBadData() {
         val empty = ReferenceScore.score(listOf(word(0, "।")), emptyList())
         assertEquals(0L, empty.values.sum())
+        val many = listOf(word(0, "word ".repeat(8_001)))
+        assertThrows(IllegalArgumentException::class.java) { ReferenceScore.score(many, many) }
         for (invalid in listOf(listOf(word(1, label = "E")), listOf(word(1).copy(endMs = 0)),
             listOf(word(1, "many ".repeat(12_001))))) {
             assertThrows(IllegalArgumentException::class.java) { ReferenceScore.score(invalid, emptyList()) }

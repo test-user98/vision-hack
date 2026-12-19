@@ -44,7 +44,7 @@ METRICS = frozenset("""
     speakers overlaps facts decisions tasks review missing_evidence pss_kb pss_peak_kb pss_mean_kb
     max_writer_lag_ms asr_ms diarization_ms notes_ms validation_failures failures
     parse_errors invalid_rows rejected_claims reviewed_claims format_fallbacks summary_retries
-    native_errors gpu_fallbacks partial_lag_p95_ms partial_samples
+    native_errors gpu_fallbacks partial_lag_p95_ms partial_samples recall english
 """.split())
 
 
@@ -178,8 +178,12 @@ def filtered_command(test, extras, label, keys):
     return command + " 2>&1 | grep -E " + shlex.quote(pattern)
 
 
-def test_command(token, paced):
+def test_command(token, paced, recall=False, english=False):
     extras = ["-e", "fixture", token, "-e", "paced", str(paced).lower()]
+    if recall or english:
+        extras.extend(["-e", "hint", "en" if english else "auto"])
+    if recall:
+        extras.extend(["-e", "preset", "recall"])
     return filtered_command(TEST_CLASS, extras, "metrics", METRICS)
 
 
@@ -218,8 +222,10 @@ def point_count(metrics):
     return points
 
 
-def result(output, clip, paced):
+def result(output, clip, paced, recall=False, english=False):
     metrics = read_metrics(output, "metrics", METRICS)
+    if metrics["recall"] != int(recall) or metrics["english"] != int(english):
+        raise Refused("Handset used a different speech profile. Rebuild both packages.")
     if metrics["paced"] != int(paced) or metrics["duration_ms"] != clip.stats["duration_ms"]:
         raise Refused("Invalid fixture metric schema or duration.")
     metrics["points"] = point_count(metrics)
@@ -253,7 +259,7 @@ def quality(phone, expected):
     return passed
 
 
-def replay(phone, clip, paced, expected):
+def replay(phone, clip, paced, expected, recall=False, english=False):
     token = str(uuid.uuid4())
     stem = "no_backup/rehearsal/" + token
     dest = stem + ".pcm"
@@ -270,8 +276,9 @@ def replay(phone, clip, paced, expected):
             if phone.private(f"wc -c < {dest}").strip() != str(clip.stats["pcm_bytes"]):
                 raise Refused("Fixture byte count differs on the phone.")
             idle(phone)
-            raw = run_test(phone, test_command(token, paced), clip.stats["duration_ms"] / 1000 + 240)
-            return result(raw, clip, paced)
+            command = test_command(token, paced, recall, english)
+            raw = run_test(phone, command, clip.stats["duration_ms"] / 1000 + 240)
+            return result(raw, clip, paced, recall, english)
         finally:
             try:
                 phone.private(f"rm -f {dest} {stem}.paced.pcm")
@@ -285,6 +292,8 @@ def main():
     parser.add_argument("--serial", help="Explicit ADB device selector")
     parser.add_argument("--kit", action="store_true", help="Use the matching locally signed CI test package")
     parser.add_argument("--paced", action="store_true", help="Feed audio at normal recording speed")
+    parser.add_argument("--english", action="store_true", help="Force English recognition instead of Auto")
+    parser.add_argument("--recall", action="store_true", help="Test the opt-in Distant voices profile")
     parser.add_argument("--fixture", type=int, action="append", help="One-based shortest-first index. Repeat to select several.")
     parser.add_argument("--quality", action="store_true", help="Check synthetic meeting notes once before replay")
     parser.add_argument("--verify-only", action="store_true", help="Local WAV checks only")
@@ -313,7 +322,7 @@ def main():
         failed = args.quality and not quality(phone, expected)
         phone.private("umask 077; mkdir -p no_backup/rehearsal")
         for i, clip in numbered:
-            metrics = replay(phone, clip, args.paced, expected)
+            metrics = replay(phone, clip, args.paced, expected, args.recall, args.english)
             print(json.dumps({"fixture": i, **metrics}), flush=True)
             failed |= metrics["ok"] == 0 or metrics["failures"] > 0 or metrics["points"] == 0
         return int(failed)

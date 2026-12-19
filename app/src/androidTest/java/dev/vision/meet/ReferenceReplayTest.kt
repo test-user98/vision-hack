@@ -26,6 +26,8 @@ class ReferenceReplayTest {
             "ok" to 0L, "duration_ms" to 0L, "asr_ms" to 0L, "diarization_ms" to 0L,
             "ref_words" to 0L, "hyp_words" to 0L, "substitutions" to 0L, "deletions" to 0L,
             "insertions" to 0L, "ref_speakers" to 0L, "hyp_speakers" to 0L,
+            "solo_ref_words" to 0L, "solo_deletions" to 0L,
+            "overlap_ref_words" to 0L, "overlap_deletions" to 0L,
             "recall" to 0L, "english" to 0L,
         )
         for (row in 0..3) for (col in 0..5) output["speaker_$row$col"] = 0L
