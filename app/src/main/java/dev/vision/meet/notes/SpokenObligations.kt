@@ -129,11 +129,9 @@ internal object SpokenObligations {
     fun corrected(need: Fact, turn: Turn, next: Turn?, needs: List<Fact>): Fact? {
         if (next == null) return need
         val specific = submitTime(next.text)
-        if (specific != null && !need.text.equals("Submit", true)) return need
+        if (specific != null && !need.text.substringBefore(' ').equals("Submit", true)) return need
         val replacement = specific ?: correction(next.text) ?: return need
-        val target = if (specific != null) needs.singleOrNull {
-            it.text.substringBefore(' ').equals("Submit", true)
-        }?.takeIf { it.due != null && time.matches(it.due) }
+        val target = if (specific != null) uniqueSubmission(needs)?.takeIf { it.due != null && time.matches(it.due) }
         else needs.singleOrNull { it.due != null && time.matches(replacement) == time.matches(it.due) }
         if (target != null && target != need) return need
         if (target == null || turn.overlap || next.overlap || turn.speaker == null || turn.speaker != next.speaker ||

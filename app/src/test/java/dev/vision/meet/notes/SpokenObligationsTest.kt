@@ -104,6 +104,21 @@ class SpokenObligationsTest {
         }
     }
 
+    @Test fun explicitTimeChangeRequiresOneIdentifiableSubmission() {
+        val project = "I need to submit the project by six PM."
+        val corrected = Fact(1, FactType.ACTION, "Submit the project", listOf(3, 4), "Speaker B", "7 PM")
+        for (reply in listOf("Actually, submit by 7 PM.", "Move the submission to seven PM.")) {
+            val response = row(4, reply)
+            val rows = listOf(row(3, project), response)
+            assertEquals(listOf(corrected), notes(rows))
+            assertEquals(listOf(corrected), notes(rows,
+                """[{"type":"action","text":"Submit the project","due":"6 PM","evidence":[1]}]"""))
+            assertEquals(listOf(today, corrected.copy(id = 2)), notes(listOf(row(3, "$interview and $project"), response)))
+            val ambiguous = row(3, "I need to submit the report by five PM and $project")
+            assertTrue(notes(listOf(ambiguous, response)).none { !it.review })
+        }
+    }
+
     @Test fun noReliableVoiceNeverProducesAPersonalAssignment() {
         val caption = row(3, "$interview and $submission")
         val expected = listOf(today.copy(owner = null, review = true), timed.copy(owner = null))

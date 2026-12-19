@@ -1,7 +1,7 @@
 # Minutes · build status
 
 **Milestone 4 of 5 · Build and phone verification**  
-Updated 19 December 2026, 16:25 IST. The installed fbf9e9d build passed 47 phone checks. The next build passed 185 JVM tests and 114 host tests. It recovers split tasks without rewriting the transcript. Keep the current app data.
+Updated 19 December 2026, 16:27 IST. The installed fbf9e9d build passed 47 phone checks. The next build passed 186 JVM tests and 114 host tests. It recovers split tasks without rewriting the transcript. Keep the current app data.
 
 **Show this first** · After Stop, open **Notes & tasks**. Read Summary, then use **To-dos** for the owners and deadlines. Tap a timestamp to hear the recording. A missing highlight can fall back to the decisions and tasks shown below it. On normal reopen an actionless meeting is checked for explicit tasks without re-running speech recognition. Human rejections and disputed words are respected.
 
