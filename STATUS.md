@@ -6,6 +6,14 @@ Continue the Vision Hack build in the vision-hack checkout, branch main. Read th
 
 ## Running now
 
+19 December 2026, 15:42 IST. The S25 installed the updated Android code at fea6b7f (tooling 2382b8f). All seven model files verified, 40/40 phone checks and 152/152 Gradle JVM tests passed. Both generated APKs lack Internet permission. The known-answer test produced one point, one decision and three tasks with five valid references in 8.223 seconds. One validation event was recorded. No stale deadline or dropped idea was accepted. This test used a supplied transcript. The host suite passed 112 tests including a later USB error message change. Keep the original database and recordings in place. Do not downgrade after upgrading to schema 2.
+
+The S25 five-minute English reference replay with Auto and Distant voices took 63.286 s for speech (4.74×) and 10.988 s for speaker labelling. WER was 35.08% (86 substitutions, 162 deletions, 7 insertions across 727 words). It missed 53/113 words in overlap and 109/614 in solo speech. Correct speaker on 423/727 words, 201 unassigned, 103 incorrect. Sampled process PSS averaged 0.78 GiB and peaked at 0.91 GiB during this speech and speaker test. The phone relaunched. This accelerated test skipped notes and microphone capture.
+
+The evidence check finishes the meeting when only unsupported claims were filtered. Genuine recorder, decoder and runtime failures still offer recovery. Original clips stay on the phone. Saved unsupported topics are marked for review unless a human resolved them. Transcript → tap a line → Add action recovers a missed task without a full rerun. The source time, optional owner and deadline persist. Conflicting manual evidence rolls back the replacement. A named overlap marks voices sharing a span, with one recognised text stream.
+
+## Earlier phone build
+
 19 December 2026, 14:49 IST. [GitHub CI 50467045729](https://github.com/test-user98/vision-hack/actions/runs/50467045729) passed for 6fe2362. The Mac built and installed be208f4. All seven models and all 31 phone checks passed. The installed APK has no Internet permission. The operator also confirmed a Google Calendar test event appeared in Minutes on the S25. The phone reads its local calendar after sync. Starting a recording from this event is a separate check.
 
 Auto with Distant voices produced 44.6% pooled WER versus 53.3% previously. English improved from 55.2% to 45.7%. Hinglish remained at 33.8%. See [evaluation](tools/evaluation.md) and the private .local/S25-results.md. Keep model promotion under human control.

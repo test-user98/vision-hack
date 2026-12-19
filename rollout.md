@@ -29,3 +29,13 @@ Home shows upcoming local calendar events when permitted, recording, privacy and
 ## Deferred until measured
 
 A second independent language model, dedicated simultaneous voice separation, automatic naming, offline profanity masking, and cross-meeting learning require their own quality checks. Start with confirmed edits and evidence references. Do not replace a confirmed fact based only on a model vote.
+
+## After the demo · automatic recap delivery
+
+Jai requested delivery to confirmed attendees. This is a separate, opt-in connected release. Keep the offline application free of email, network permissions, queues and upload jobs.
+
+1. Bind a recording started from the calendar to the provider, conference and exact occurrence. Current calendar support reads a local event title and time. A title or a recurring meeting code alone cannot establish attendance.
+2. After the conference ends, reconcile its [Meet participant sessions](https://developers.google.com/workspace/meet/api/guides/participants) against the authorised account. Deduplicate reconnects and multi-device participation by stable identity. Resolve verified addresses within the permitted directory. Exclude absent invitees, equipment and bots. Hold unknown, anonymous, dial-in and ambiguous identities. Never infer an address from a name or a speaker label.
+3. Compose the English highlights, decisions and actions locally. Include supported owner and final deadline, or Open and No due date. Hold disputed, incomplete or empty recaps for review. Keep transcripts, audio and correction history private. Require account authorisation and an explicit meeting sharing setting before automatic delivery.
+4. Send one separate message per confirmed recipient via the [Gmail send API](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/send). Persist per-recipient delivery state by conference occurrence and recap revision. Retry known transient failures with bounded backoff. Reconcile an unknown send outcome before attempting again. No automatic resends after an edit. Let the organiser cancel pending delivery.
+5. Verify external and anonymous participants, calendar-only invitations, reconnects, delayed attendance, wrong-account and duplicate events, revoked access, partial sends and network loss. Exercise with test accounts before enabling this on real meetings.

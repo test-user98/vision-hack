@@ -163,3 +163,16 @@ The initial 20/30 device result was superseded by 31/31 checks twice on 6fe2362.
 Five-minute speaker agreement across all word midpoints went from 342 to 423 out of 727. Unassigned positions fell from 303 to 201. Agreement among assigned positions changed from 80.7% to 80.4%. Neither measure includes transcription correctness. The second phone run did not include pacing or notes on the audio. Its separate known-answer transcript test passed with five valid citations, no superseded date or dropped idea and one validation failure.
 
 A separate Mac sensitivity experiment shared encoder results across penalties 0, 0.5, 0.75 and 1.0. Pooled WER came to 52.61%, 48.55%, 46.51% and 45.03%. Each setting emitted no words on 60 seconds of digital silence. For timed English reference words, the original decoder missed 723/1,047 during overlap and 620/1,852 otherwise. Penalty 1.0 missed 572/1,047 and 370/1,852 respectively. Overlap means a different reference speaker was active at the word midpoint. Alignment order can change which word counts as deleted. These measurements motivate a separate solo/overlap breakdown on Android. The new counters require rebuilding the test APK. Untimed references give no overlap rate.
+
+## Reading the speech scores
+
+WER = (substitutions + deletions + insertions) / reference words. Score against the complete independent reference. Missing the end counts as deletions whether audio stopped or the recogniser missed the speech. Use the saved audio and capture-gap counters to distinguish those. Ignore case and ordinary sentence punctuation, retain internal apostrophes and decimal points, and map decimal digits across scripts. Number words and digits can still differ. Speaker assignment, punctuation quality, latency and task correctness are separate checks. Never infer live WER from a confidence score.
+
+Use the short paired screen on one idle and unlocked phone after staging the optional packs. It uses reference IDs 4, 9 and 10, with 727 English-meeting words and 281 mixed-conversation words. Run the full six-clip comparison before promotion. These runs are unpaced. Rehearse live latency separately.
+
+```sh
+tools/speech-sweep.sh "$HOME/Desktop/vision-hack-test-recording" --verify-only
+tools/speech-sweep.sh "$HOME/Desktop/vision-hack-test-recording"
+```
+
+Add --full for six inputs. Add --trelis only after verifying its separate pack. Parakeet is an English control. Compare English and mixed groups separately. These candidates never replace live speech during a recording. A passed synthetic transcript cannot establish task recall from audio. For the live meeting count missed and invented tasks, incorrect owners, incorrect final dates, omitted decisions, unsupported headlines, valid evidence and dropped proposals before editing.
