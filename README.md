@@ -14,6 +14,10 @@ Requirements include an ARM64 Android 12+ phone, a USB data cable, Python 3.9+, 
 
 For a repeat build run `python3 tools/deploy.py`. Do not uninstall to update. Uninstalling or clearing storage destroys recordings and model packs. The GitHub debug APK alone does not contain weights. Installing a differently signed APK over an existing build is intentionally unsupported.
 
+## Optional speech comparison
+
+The default streaming encoder uses a 560 ms window. To compare the 160 ms encoder on the same recording, run `python3 tools/speech_models.py --models-only --fast`, then `python3 tools/deploy.py --fast`. This requires another 658 MB on each device. Choose the 160 ms option under **On this phone**, then retry a saved meeting or start a new one. The processing profile stays fixed during capture. The window size is not the measured end-to-end caption latency.
+
 ## Product flow
 
 - Home lists recent meetings and locally available calendar occurrences. The next hour and current meetings are shown if calendar permission is granted. An invite helps with the title only. Minutes does not join calls, scrape attendees or write calendar entries.

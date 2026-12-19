@@ -13,19 +13,22 @@ import dev.vision.meet.Turn
 import java.io.File
 
 private const val RATE = 16_000
-private const val STEP_MS = 560L // Fixed encoder shift of the selected Nemotron INT8 export.
 private const val LEAD_MS = 240L
 
-class SherpaSpeech(root: File) : SpeechEngine {
+class SherpaSpeech(root: File, fast: Boolean = false) : SpeechEngine {
+    // A profile pins the encoder, its byte length and the sample-clock advance
+    // together. Both exports share the original decoder, joiner and vocabulary.
+    private val stepMs = if (fast) 160L else 560L
+    private val encoderBytes = if (fast) 657_601_518L else 657_601_403L
     private val folder = File(root, "speech")
-    private val encoder = File(folder, "encoder.int8.onnx")
+    private val encoder = File(if (fast) File(root, "speech-fast") else folder, "encoder.int8.onnx")
     private val decoder = File(folder, "decoder.int8.onnx")
     private val joiner = File(folder, "joiner.int8.onnx")
     private val tokens = File(folder, "tokens.txt")
 
-    // Deployment checks SHA-256. These cheap preflight checks also reject LFS pointers.
-    override fun available() = encoder.length() > 650_000_000 &&
-        decoder.length() > 13_000_000 && joiner.length() > 9_000_000 &&
+    // Deployment checks SHA-256. Reject missing, partial or swapped profiles before JNI.
+    override fun available() = encoder.length() == encoderBytes &&
+        decoder.length() == 14_978_075L && joiner.length() == 9_504_438L &&
         tokens.length() == 131_440L
 
     override fun start(onPartial: (String) -> Unit, onTurn: (Turn) -> Unit): StreamingSpeech {
@@ -51,7 +54,7 @@ class SherpaSpeech(root: File) : SpeechEngine {
                 // Retain acoustic context across boundaries in continuous speech.
                 stream.setOption("keep_encoder_states", "1")
                 stream.acceptWaveform(FloatArray((LEAD_MS * RATE / 1000).toInt()), RATE)
-                return Session(recognizer, stream, onPartial, onTurn)
+                return Session(recognizer, stream, stepMs, onPartial, onTurn)
             } catch (failure: Throwable) {
                 stream.release()
                 throw failure
@@ -67,6 +70,7 @@ class SherpaSpeech(root: File) : SpeechEngine {
 private class Session(
     private val recognizer: OnlineRecognizer,
     private val stream: OnlineStream,
+    private val stepMs: Long,
     private val partial: (String) -> Unit,
     private val committed: (Turn) -> Unit,
 ) : StreamingSpeech {
@@ -95,7 +99,7 @@ private class Session(
         while (recognizer.isReady(stream)) {
             recognizer.decode(stream)
             // Never timestamp with callback time. Disk replay can run faster than real time.
-            decodedMs += STEP_MS
+            decodedMs += stepMs
             if (recognizer.isEndpoint(stream)) {
                 commit()
                 recognizer.reset(stream)

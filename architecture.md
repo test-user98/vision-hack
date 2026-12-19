@@ -10,12 +10,12 @@ The canonical input is 16 kHz mono signed 16-bit little-endian PCM, 32 bytes per
 | MeetingService and MicRecorder | Microphone foreground service, queued disk writer and durable sync roughly each second | Stop gracefully on storage failure and mark interruption |
 | InferenceService | Non-exported service in a separate process. Reads only the private recording and local packs | Worker failure does not ask the recorder to stop |
 | Pipeline | Read complete samples from a moving file cursor, then label turns and extract notes | A growing backlog consumes disk rather than accumulating raw audio in RAM |
-| RoomStore | Versioned facts, turn links, speaker aliases, edits, rejections and bounded operating metrics | Validate evidence before replacing a snapshot, cascade meeting deletion |
+| RoomStore | Current fact snapshot, turn links, speaker aliases, edits, rejections and bounded operating metrics | Validate evidence before replacing a snapshot, cascade meeting deletion |
 | Model adapters | Bind domain interfaces to native APIs | Retain audio for retry, switch from GPU to CPU when possible |
 
 ## Callback order
 
-1. Write the meeting record, start the foreground recorder and open the PCM file. Start the worker after the writer has opened it.
+1. Start the foreground service, write the meeting record and open the PCM file. Start the worker after the writer has opened it.
 2. The worker reads the original file incrementally. Provisional captions affect the screen. Each committed turn has an ID and timestamps. A connection owns only one processing run.
 3. Stop drains the audio writer before sealing the stream. The worker consumes the final samples, flushes the transducer and releases it. Segment boundaries never close a meeting.
 4. A speaker pass uses time overlap, embeddings and local clustering. It can split a turn with reliable word times. Uncertain ownership needs review. Current segmentation represents at most two simultaneous speakers. A single mixed channel cannot guarantee exact recovery of several people speaking together.
@@ -30,4 +30,4 @@ A hard power loss can lose a final unsynced block. Room and the PCM file are sep
 
 ## Extension points and limits
 
-Change model selection in Models.create and the model staging manifest. Each adapter implements a narrow contract in Contracts.kt. CPU preference applies to new processing runs. Recognition is streamed. Speaker labelling currently runs after Stop and needs one float array, about 19.2 MB for five minutes and 115.2 MB for 30 minutes before native copies. The approach to validate next is overlapping local windows with stable speaker matching. Production benchmarks, independent model grading and persistent vocabulary learning remain open.
+Change model selection in Models.create, the SherpaSpeech, SherpaSpeakers or LocalNotes adapter, and the manifests in tools/speech_models.py or tools/notes_models.py. Each adapter implements a narrow contract in Contracts.kt. CPU preference applies to new processing runs. Recognition is streamed. Speaker labelling currently runs after Stop and needs one float array, about 19.2 MB for five minutes and 115.2 MB for 30 minutes before native copies. The approach to validate next is overlapping local windows with stable speaker matching. Production benchmarks, independent model grading and persistent vocabulary learning remain open.

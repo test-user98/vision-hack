@@ -223,9 +223,14 @@ private fun DeviceDialog(state: Screen, actions: Actions, close: () -> Unit) {
                     Text("Use the setup tool on your Mac to transfer missing model files over USB.", style = Small)
                 }
                 HorizontalDivider()
-                Text("NOTES PROCESSING", style = Label)
+                Text("PROCESSING PROFILE", style = Label)
                 Column(Modifier.selectableGroup()) {
-                    listOf("balanced" to "GPU with CPU fallback", "cpu" to "CPU only").forEach { (id, title) ->
+                    val options = buildList {
+                        add("balanced" to "GPU with CPU fallback")
+                        add("cpu" to "CPU only")
+                        if (state.fastInstalled) add("fast" to "Live captions · 160 ms")
+                    }
+                    options.forEach { (id, title) ->
                         val selected = state.profile == id
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -239,7 +244,8 @@ private fun DeviceDialog(state: Screen, actions: Actions, close: () -> Unit) {
                         }
                     }
                 }
-                Text("Changes apply to the next meeting.", style = Small)
+                Text("Changes apply to the next recording or retry.", style = Small)
+                if (state.fastInstalled) Text("Standard captions use 560 ms windows. The 160 ms option uses GPU notes with CPU fallback.", style = Small)
                 if (state.diagnostics.isNotEmpty()) {
                     HorizontalDivider()
                     Text("DIAGNOSTICS", style = Label)

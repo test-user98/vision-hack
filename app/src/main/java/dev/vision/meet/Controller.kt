@@ -25,9 +25,7 @@ import kotlinx.coroutines.withContext
 internal class Controller(private val context: Context, internal val store: MeetingStore) : Actions {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = context.getSharedPreferences("device", Context.MODE_PRIVATE)
-    private val mutable = MutableStateFlow(Screen(
-        busy = true, profile = prefs.getString("profile", "balanced") ?: "balanced"
-    ))
+    private val mutable = MutableStateFlow(Screen(busy = true))
     val state = mutable.asStateFlow()
     private val screen get() = state.value
     private val player: Player = PcmPlayer { message -> scope.launch { notice(message) } }
@@ -37,6 +35,7 @@ internal class Controller(private val context: Context, internal val store: Meet
     init {
         scope.launch {
             try {
+                refreshModels()
                 val recent = withContext(Dispatchers.IO) {
                     for (meeting in store.recent()) {
                         if (meeting.stage == Stage.RECORDING || meeting.stage == Stage.PROCESSING) {
@@ -64,16 +63,28 @@ internal class Controller(private val context: Context, internal val store: Meet
     fun notice(message: String) = change { it.copy(status = message) }
     override fun dismiss() = change { it.copy(status = null) }
 
+    private suspend fun refreshModels() {
+        val (readiness, fast) = withContext(Dispatchers.IO) {
+            Models.create(context, "balanced").readiness() to
+                Models.create(context, "fast").speech.available()
+        }
+        // A removed optional pack must never prevent the default recogniser starting.
+        val saved = prefs.getString("profile", "balanced")
+        val selected = when {
+            saved == "fast" && fast -> "fast"
+            saved == "cpu" -> "cpu"
+            else -> "balanced"
+        }
+        if (selected == "fast") readiness["Live transcription"] = true
+        change { it.copy(models = readiness, fastInstalled = fast, profile = selected) }
+    }
+
     override fun calendar() {
         calendarJob?.cancel()
         calendarJob = scope.launch {
             val granted = context.checkSelfPermission(Manifest.permission.READ_CALENDAR) ==
                 PackageManager.PERMISSION_GRANTED
             if (!granted) change { it.copy(calendarAllowed = false, events = emptyList()) }
-            val readiness = withContext(Dispatchers.IO) {
-                Models.create(context, screen.profile).readiness()
-            }
-            change { it.copy(models = readiness) }
             if (!granted) return@launch
             try {
                 val local = withContext(Dispatchers.IO) { calendarEvents(context) }
@@ -88,9 +99,11 @@ internal class Controller(private val context: Context, internal val store: Meet
     }
 
     override fun profile(value: String) {
-        if (screen.busy || screen.current != null || value !in setOf("cpu", "balanced")) return
+        if (screen.busy || screen.current != null || value !in setOf("cpu", "balanced", "fast")) return
+        if (value == "fast" && !screen.fastInstalled) return
         prefs.edit().putString("profile", value).apply()
         change { it.copy(profile = value) }
+        scope.launch { refreshModels() }
     }
 
     override fun record(title: String?) {
@@ -153,7 +166,7 @@ internal class Controller(private val context: Context, internal val store: Meet
         if (screen.busy) return
         stopPlayback()
         change { it.copy(current = null, partial = "", diagnostics = emptyList(), status = null) }
-        calendar()
+        scope.launch { refreshModels() }
     }
 
     override fun retry() = command {

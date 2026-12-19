@@ -32,6 +32,7 @@ class MinutesAppTest {
         compose.onNodeWithText("Your library is empty").assertIsDisplayed()
         library.performScrollToIndex(0)
         compose.onNodeWithContentDescription("On-device models and diagnostics").performClick()
+        compose.onNodeWithText("Live captions · 160 ms").assertDoesNotExist()
         compose.onNodeWithText("GPU with CPU fallback").assertIsSelected()
         compose.onNodeWithText("CPU only").assertIsNotSelected().performClick()
         compose.onNodeWithText("Done").performClick()
@@ -41,6 +42,13 @@ class MinutesAppTest {
             assertEquals("cpu", actions.selectedProfile)
             assertEquals(1, actions.starts)
         }
+    }
+
+    @Test fun installedFastProfileCanBeSelectedOnHome() {
+        show(state.copy(current = null, fastInstalled = true))
+        compose.onNodeWithContentDescription("On-device models and diagnostics").performClick()
+        compose.onNodeWithText("Live captions · 160 ms").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("fast", actions.selectedProfile) }
     }
 
     @Test fun evidenceTapOpensTranscriptAndPlaysExactTurn() {

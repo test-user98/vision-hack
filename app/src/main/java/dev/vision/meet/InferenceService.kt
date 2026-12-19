@@ -55,7 +55,7 @@ internal class Models(
         fun create(context: Context, profile: String, log: (String) -> Unit = {}): Models {
             val root = File(context.noBackupFilesDir, "models")
             return Models(
-                SherpaSpeech(root), SherpaSpeakers(root),
+                SherpaSpeech(root, fast = profile == "fast"), SherpaSpeakers(root),
                 LocalNotes(context, root, preferGpu = profile != "cpu", onEvent = log)
             )
         }

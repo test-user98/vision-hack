@@ -27,15 +27,17 @@ APK = ROOT / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
 PACKAGE = "dev.vision.meet"
 
 
-def checked_assets():
+def checked_assets(fast=False):
     """Explicit pin list only. A stray local file must never be sent to the phone."""
     aar, _, digest = speech_models.ANDROID
     speech_models.ensure(aar, "", digest, verify_only=True)
     root = ROOT / ".models"
     manifest = [("speech/" + name, sha) for name, _, sha in speech_models.MODELS]
+    if fast:
+        manifest.extend(("speech-fast/" + name, sha) for name, _, sha in speech_models.FAST_MODELS)
     manifest.append(("notes/" + notes_models.MODEL, notes_models.SHA256))
     for relative, sha in manifest:
-        if not re.fullmatch(r"(?:speech|notes)/[A-Za-z0-9][A-Za-z0-9._-]*", relative):
+        if not re.fullmatch(r"(?:speech(?:-fast)?|notes)/[A-Za-z0-9][A-Za-z0-9._-]*", relative):
             raise ValueError("Invalid model filename")
         speech_models.ensure(root / relative, "", sha, verify_only=True)
     return manifest
@@ -143,6 +145,8 @@ class Phone:
         if "Success" not in self.adb("install", "-r", str(APK)):
             raise RuntimeError("APK install failed. Existing app data was left in place.")
         self.private("umask 077; mkdir -p no_backup/models/speech no_backup/models/notes")
+        if any(relative.startswith("speech-fast/") for relative, _ in assets):
+            self.private("umask 077; mkdir -p no_backup/models/speech-fast")
         for relative, expected in assets:
             self.transfer(relative, expected)
         launched = self.adb("shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
@@ -153,11 +157,12 @@ class Phone:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", help="Target device from adb devices")
+    parser.add_argument("--fast", action="store_true", help="Also install the optional 160 ms encoder")
     args = parser.parse_args()
     phone = Phone(args.serial)
     try:
         phone.check()
-        assets = checked_assets()
+        assets = checked_assets(args.fast)
         build()
         phone.install(assets)
     except FileNotFoundError as exc:

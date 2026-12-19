@@ -73,7 +73,8 @@ data class Screen(
     val events: List<Event> = emptyList(), val calendarAllowed: Boolean = false,
     val partial: String = "", val level: Float = 0f, val status: String? = null,
     val models: Map<String, Boolean> = emptyMap(), val profile: String = "balanced",
-    val playingTurn: Long? = null, val diagnostics: List<String> = emptyList(), val busy: Boolean = false
+    val playingTurn: Long? = null, val diagnostics: List<String> = emptyList(), val busy: Boolean = false,
+    val fastInstalled: Boolean = false
 )
 interface Actions {
     fun record(title: String? = null)

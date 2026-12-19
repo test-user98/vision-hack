@@ -3,6 +3,7 @@
 
 python3 tools/speech_models.py --aar-only
 python3 tools/speech_models.py --models-only --output .models
+python3 tools/speech_models.py --models-only --fast
 python3 tools/speech_models.py --verify-only
 """
 
@@ -59,6 +60,18 @@ MODELS = (
     ),
 )
 
+# The 160 ms export shares the decoder, joiner and vocabulary byte-for-byte
+# with the 560 ms export. Only the encoder requires additional space.
+FAST_MODELS = (
+    (
+        "encoder.int8.onnx",
+        "https://huggingface.co/csukuangfj2/"
+        "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11/"
+        "resolve/b3a4dbde84fba1a13cb4270e6730b525ac6a2db6/encoder.int8.onnx",
+        "e1b39e5e16bef578a54ed2fba5f031438e000cc36c3ea2ca49d55699d5baebd4",
+    ),
+)
+
 
 def digest(path):
     sha = hashlib.sha256()
@@ -96,13 +109,20 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--aar-only", action="store_true")
     mode.add_argument("--models-only", action="store_true")
+    parser.add_argument("--fast", action="store_true",
+                        help="Also install the optional 160 ms speech encoder (658 MB)")
     parser.add_argument("--verify-only", action="store_true", help="Never download or modify files")
     parser.add_argument("--output", type=Path, default=PROJECT / ".models",
                         help="Parent directory for the speech/ model folder")
     args = parser.parse_args()
+    if args.aar_only and args.fast:
+        parser.error("--fast requires models, omit --aar-only")
     assets = [] if args.models_only else [ANDROID]
     if not args.aar_only:
         assets.extend((args.output / "speech" / name, url, sha) for name, url, sha in MODELS)
+        if args.fast:
+            assets.extend((args.output / "speech-fast" / name, url, sha)
+                          for name, url, sha in FAST_MODELS)
     try:
         with ThreadPoolExecutor(max_workers=3) as workers:
             jobs = [workers.submit(ensure, *asset, args.verify_only) for asset in assets]

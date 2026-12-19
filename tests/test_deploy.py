@@ -120,7 +120,8 @@ class DeployTest(unittest.TestCase):
         elif words[0] == "rm":
             self.device_files.pop(words[-1], None)
         else:
-            self.assertEqual(script, "umask 077; mkdir -p no_backup/models/speech no_backup/models/notes")
+            self.assertIn(script, ["umask 077; mkdir -p no_backup/models/speech no_backup/models/notes",
+                                   "umask 077; mkdir -p no_backup/models/speech-fast"])
         return ""
 
     def run_cli(self):
@@ -142,6 +143,19 @@ class DeployTest(unittest.TestCase):
         self.assertTrue(any(args[0] == "./gradlew" for args in self.calls))
         self.assertTrue(any("install" in args for args in self.calls))
         self.assertFalse(any("cat >" in args[-1] for args in self.calls))
+
+    def test_fast_profile_is_optional_verified_and_reuses_shared_files(self):
+        self.patch(deploy.speech_models, FAST_MODELS=[("test.onnx", "", sha(b"fast"))])
+        with self.assertRaises(ValueError):
+            deploy.checked_assets(fast=True)
+        self.write("speech-fast/test.onnx", b"fast")
+        self.run_cli()
+        self.assertNotIn("no_backup/models/speech-fast/test.onnx", self.device_files)
+        self.calls.clear()
+        with patch("sys.argv", ["deploy.py", "--fast"]):
+            deploy.main()
+        self.assertEqual(self.device_files["no_backup/models/speech-fast/test.onnx"], b"fast")
+        self.assertEqual(sum("cat >" in args[-1] for args in self.calls), 1)
 
     def test_invalid_host_model_does_not_install(self):
         self.notes.write_bytes(b"corrupt")
