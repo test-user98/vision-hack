@@ -77,6 +77,14 @@ class BenchmarkTest(unittest.TestCase):
                    recall=int(recall), english=int(english))
         return row
 
+    def test_usb_failure_is_actionable_before_build_or_install(self):
+        self.phone.adb.side_effect = bm.subprocess.CalledProcessError(1, "PRIVATE_SERIAL")
+        self.assertEqual(self.invoke("--deploy", "--run", "disconnected"), 2)
+        self.assertIn("USB target unavailable", self.output.getvalue())
+        self.assertNotIn("PRIVATE_SERIAL", self.output.getvalue())
+        self.install.assert_not_called()
+        self.prepare.assert_not_called()
+
     def test_identity_matched_comparison_and_resource_selection(self):
         self.assertEqual(self.invoke("--run", "base", "--paced-fixture", "4"), 0)
         self.assertEqual(self.invoke("--run", "trial", "--against", "base", "--profile", "recall",

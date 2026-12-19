@@ -87,7 +87,11 @@ def baseline(label, fingerprint, paced_fixture):
 def target(fingerprint, prior):
     # Resolve one USB target, then pin all installs and tests to it. Only a
     # suite-specific digest is stored locally. Never print the device serial.
-    serial = deploy.Phone().adb("get-serialno").strip()
+    try:
+        serial = deploy.Phone().adb("get-serialno").strip()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise Refused("USB target unavailable. Connect one phone with a data cable, unlock it and "
+                      "accept USB debugging. No app was installed.") from exc
     if not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}", serial) or serial.lower() in {"unknown", "null", "none"}:
         raise Refused("Unable to identify a single USB device.")
     signature = sha256((fingerprint + ":" + serial).encode()).hexdigest()
