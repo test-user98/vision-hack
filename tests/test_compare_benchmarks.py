@@ -105,6 +105,56 @@ class ComparisonTest(unittest.TestCase):
         self.write(self.right, score(), paced(paced=0))
         self.assertEqual(cb.compare(self.left, self.right)["candidate"]["paced"]["status"], "missing")
 
+    def test_startup_counters_are_optional_and_never_fabricated(self):
+        self.assertIsNone(cb.replay(paced())["stt_load_ms"])
+        self.assertEqual(cb.replay(paced(stt_load_ms=440))["stt_load_ms"], 440)
+        warm = paced(stt_load_ms=606, startup_backlog_ms=530, first_input_ms=0)
+        self.write(self.right, score(), warm)
+        details = cb.compare(self.left, self.right)["candidate"]["paced"]
+        for key in cb.STARTUP:
+            self.assertEqual(details[key], warm[key])
+            self.assertIsNone(cb.replay(paced(**{key: -1}))[key])
+            with self.assertRaises(cb.Invalid):
+                cb.replay(paced(**{key: -2}))
+        for bad in [dict(first_input_ms=300001), dict(startup_backlog_ms=300001), dict(paced=0, first_input_ms=1)]:
+            with self.assertRaises(cb.Invalid):
+                cb.replay(paced(**bad))
+
+    def test_pooled_memory_and_empty_windows_are_not_extrapolated(self):
+        current = dict(score(**SPLIT), **dict.fromkeys(cb.VARIANTS, 0), pss_samples=3,
+                       pss_mean_kb=200, pss_peak_kb=240, empty_active_windows=1)
+        current["turbo"] = 1
+        other = dict(current, fixture=5, pss_samples=1, pss_mean_kb=100, pss_peak_kb=300,
+                     empty_active_windows=2)
+        self.write(self.left, score(), score(fixture=5))
+        self.write(self.right, current, other)
+        report = cb.compare(self.left, self.right)
+        self.assertTrue(report["baseline"]["historical"])
+        self.assertIsNone(report["same_device_and_inputs"])
+        totals = report["groups"]["all"]
+        self.assertEqual(totals["candidate"]["pss_samples"], 4)
+        self.assertEqual(totals["candidate"]["pss_mean_kb"], 175)
+        self.assertEqual(totals["candidate"]["pss_peak_kb"], 300)
+        self.assertEqual(totals["candidate"]["empty_active_windows"], 3)
+        self.assertIsNone(totals["delta"]["pss_peak_kb"])
+        self.assertIsNone(totals["baseline"]["empty_active_windows"])
+        self.write(self.right, current, dict(other, **dict.fromkeys(cb.measure.PSS, 0)))
+        self.assertIsNone(cb.compare(self.left, self.right)["groups"]["all"]["candidate"]["pss_peak_kb"])
+        self.rejected(current, dict(other, recall=1))
+        self.rejected(current, dict(other, pss_mean_kb=301))
+        self.rejected(current, dict(other, pss_samples=0))
+
+    def test_pre_trelis_numeric_runs_remain_readable(self):
+        previous = dict(score(**SPLIT), **dict.fromkeys(cb.VARIANTS - {"trelis"}, 0),
+                        pss_samples=3, pss_mean_kb=200, pss_peak_kb=250, empty_active_windows=1)
+        previous["whisper"] = 1
+        self.write(self.left, previous)
+        self.write(self.right, dict(previous, whisper=0, trelis=1))
+        report = cb.compare(self.left, self.right)
+        self.assertEqual(report["baseline"]["profile"]["preset"], "whisper")
+        self.assertEqual(report["candidate"]["profile"]["preset"], "trelis")
+        self.assertEqual(report["groups"]["all"]["delta"]["empty_active_windows"], 0)
+
     def test_five_minute_gate_boundaries_and_optional_checks(self):
         launch = dict(launched=1, checks_ok=1)
         for absent in (APP, quality(), launch):

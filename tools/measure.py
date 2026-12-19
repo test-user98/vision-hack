@@ -29,12 +29,16 @@ else:
 
 
 TEST = "dev.vision.meet.ReferenceReplayTest"
+PRESETS = ("balanced", "recall", "recall125", "beam", "whisper", "turbo", "parakeet", "trelis")
+EXTRA_PACKS = frozenset({"whisper", "turbo", "parakeet", "trelis"})
+EXPERIMENTAL = EXTRA_PACKS | {"beam", "recall125"}
+PSS = frozenset({"pss_samples", "pss_mean_kb", "pss_peak_kb"})
 MATRIX = tuple(f"speaker_{row}{column}" for row in range(4) for column in range(6))
 DELETION_SPLIT = frozenset({"solo_ref_words", "solo_deletions", "overlap_ref_words", "overlap_deletions"})
 SCORES = frozenset("""
     ok duration_ms asr_ms diarization_ms ref_words hyp_words substitutions deletions
-    insertions ref_speakers hyp_speakers recall english
-""".split()).union(MATRIX, DELETION_SPLIT)
+    insertions ref_speakers hyp_speakers recall recall125 beam whisper turbo parakeet trelis english empty_active_windows
+""".split()).union(MATRIX, DELETION_SPLIT, PSS)
 
 
 def unique_keys(pairs):
@@ -112,10 +116,12 @@ def selected(directory, references, requested):
     return jobs
 
 
-def command(token, english, recall=False):
+def command(token, english, preset="balanced"):
+    if preset not in PRESETS:
+        raise rehearse.Refused("Unknown benchmark preset.")
     extras = ["-e", "fixture", token, "-e", "hint", "en" if english else "auto"]
-    if recall:
-        extras.extend(["-e", "preset", "recall"])
+    if preset != "balanced":
+        extras.extend(["-e", "preset", preset])
     return rehearse.filtered_command(TEST, extras, "scores", SCORES)
 
 
@@ -132,11 +138,17 @@ def valid_deletion_split(row, timed):
             and (not row["overlap_ref_words"] or row["ref_speakers"] >= 2))
 
 
-def scores(output, clip, timed=True, recall=False, english=False):
+def valid_memory(row):
+    return (row["pss_samples"] > 0 and 0 < row["pss_mean_kb"] <= row["pss_peak_kb"]
+            or all(row[key] == 0 for key in PSS))
+
+
+def scores(output, clip, timed=True, preset="balanced", english=False):
     row = rehearse.read_metrics(output, "scores", SCORES)
-    if row["recall"] != int(recall) or row["english"] != int(english):
+    if (preset not in PRESETS or row["english"] != int(english)
+            or any(row[key] != int(preset == key) for key in PRESETS if key != "balanced")):
         raise rehearse.Refused("Handset used a different speech profile. Rebuild both packages.")
-    if min(row.values()) < 0 or row["duration_ms"] != clip.stats["duration_ms"]:
+    if min(row.values()) < 0 or row["duration_ms"] != clip.stats["duration_ms"] or not valid_memory(row):
         raise rehearse.Refused("Invalid benchmark counters or duration.")
     voices = sum(any(row[f"speaker_{r}{c}"] for c in range(6)) for r in range(4))
     if row["ok"] and (voices != row["ref_speakers"] or not row["ref_words"]
@@ -170,7 +182,7 @@ def upload(phone, path, stream, size, digest):
         raise rehearse.Refused("Private benchmark file verification failed.")
 
 
-def measure(phone, clip, payload, english, digests, recall=False):
+def measure(phone, clip, payload, english, digests, preset="balanced"):
     token = str(uuid.uuid4())
     stem = "no_backup/rehearsal/" + token
     audio, reference = stem + ".pcm", stem + ".json"
@@ -184,9 +196,12 @@ def measure(phone, clip, payload, english, digests, recall=False):
             upload(phone, audio, pcm, clip.stats["pcm_bytes"], clip.digest.hex())
             upload(phone, reference, words, len(payload), hashlib.sha256(payload).hexdigest())
             check_pair(phone, *digests)
-            output = rehearse.run_test(phone, command(token, english, recall), clip.stats["duration_ms"] / 1000 + 240)
+            # Budget for slower-than-real-time large-v3 batch decoding, with 90s
+            # beyond Android's timeout for instrumentation and native cleanup.
+            replay_s = clip.stats["duration_ms"] / 1000 * (3 if preset == "trelis" else 1)
+            output = rehearse.run_test(phone, command(token, english, preset), replay_s + 240)
             # The exact compact JSON uploaded above determines the expected mode.
-            return scores(output, clip, timed=payload.startswith(b"["), recall=recall, english=english)
+            return scores(output, clip, timed=payload.startswith(b"["), preset=preset, english=english)
         finally:
             try:
                 phone.private(f"rm -f {audio} {reference}")
@@ -194,11 +209,12 @@ def measure(phone, clip, payload, english, digests, recall=False):
                 raise rehearse.Refused(f"USB cleanup unconfirmed. Benchmark UUID {token}.") from None
 
 
-def prepare():
+def prepare(phone=None):
     """Install only the instrumentation, after an idle check on the verified target."""
     digests = tuple(deploy.speech_models.digest(p) for p in (deploy.APK, rehearse.TEST_APK))
     rehearse.verify_apk(rehearse.TEST_APK)
-    phone = deploy.Phone()
+    if phone is None:
+        phone = deploy.Phone()
     phone.check()
     rehearse.idle(phone)
     rehearse.verify_target(phone, digests[0])
@@ -222,14 +238,18 @@ def main():
     parser.add_argument("--fixture", type=int, action="append", help="Repeat to select multiple referenced clips")
     parser.add_argument("--english", action="store_true", help="Force English recognition instead of Auto")
     parser.add_argument("--check-app", action="store_true", help="Run isolated app tests before scoring")
-    parser.add_argument("--recall", action="store_true", help="Test the opt-in Distant voices profile")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--profile", choices=PRESETS, default="balanced",
+                      help="Reference replay only. Parakeet is an English-only control.")
+    mode.add_argument("--recall", action="store_const", const="recall", dest="profile",
+                      help="Alias for --profile recall")
     parser.add_argument("--deploy", action="store_true", help="Build and deploy the matching app first")
     parser.add_argument("--quality", action="store_true", help="Run the known-answer synthetic notes check")
     args = parser.parse_args()
     try:
         jobs = selected(args.directory, args.references, args.fixture)
         if args.deploy:
-            deploy.main([])
+            deploy.main(["--" + args.profile] if args.profile in EXTRA_PACKS else [])
         phone, digests = prepare()
         failed = False
         if args.check_app:
@@ -243,7 +263,7 @@ def main():
             failed |= not rehearse.quality(phone, digests[0])
         phone.private("umask 077; mkdir -p no_backup/rehearsal")
         for i, clip, payload in jobs:
-            result = measure(phone, clip, payload, args.english, digests, args.recall)
+            result = measure(phone, clip, payload, args.english, digests, args.profile)
             print(json.dumps({"fixture": i, **result}), flush=True)
             failed |= result["ok"] == 0
         if args.check_app or args.deploy:

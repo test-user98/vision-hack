@@ -56,7 +56,7 @@ def progress(stage, verified=0, total=0):
             Path(temp.name).unlink(missing_ok=True)
 
 
-def checked_assets(fast=False):
+def checked_assets(fast=False, whisper=False, turbo=False, parakeet=False, trelis=False):
     """Explicit pin list only. A stray local file must never be sent to the phone."""
     aar, _, digest = speech_models.ANDROID
     speech_models.ensure(aar, "", digest, verify_only=True)
@@ -64,9 +64,17 @@ def checked_assets(fast=False):
     manifest = [("speech/" + name, sha) for name, _, sha in speech_models.MODELS]
     if fast:
         manifest.extend(("speech-fast/" + name, sha) for name, _, sha in speech_models.FAST_MODELS)
+    if whisper:
+        manifest.extend(("whisper/" + name, sha) for name, _, sha in speech_models.WHISPER_MODELS)
+    if turbo:
+        manifest.extend(("turbo/" + name, sha) for name, _, sha in speech_models.TURBO_MODELS)
+    if parakeet:
+        manifest.extend(("parakeet/" + name, sha) for name, _, sha in speech_models.PARAKEET_MODELS)
+    if trelis:
+        manifest.extend(("trelis/" + name, sha) for name, _, sha in speech_models.TRELIS_MODELS)
     manifest.append(("notes/" + notes_models.MODEL, notes_models.SHA256))
     for relative, sha in manifest:
-        if not re.fullmatch(r"(?:speech(?:-fast)?|notes)/[A-Za-z0-9][A-Za-z0-9._-]*", relative):
+        if not re.fullmatch(r"(?:speech(?:-fast)?|notes|whisper|turbo|parakeet|trelis)/[A-Za-z0-9][A-Za-z0-9._-]*", relative):
             raise ValueError("Invalid model filename")
         speech_models.ensure(root / relative, "", sha, verify_only=True)
     return manifest
@@ -75,7 +83,7 @@ def checked_assets(fast=False):
 def output(args, source=None):
     completed = subprocess.run(
         args, cwd=ROOT, stdin=source if source is not None else subprocess.DEVNULL,
-        stdout=subprocess.PIPE, check=True,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True,
     )
     return completed.stdout.decode("utf-8", errors="replace").strip()
 
@@ -178,8 +186,9 @@ class Phone:
         total = len(assets)
         progress("model_transfer", 0, total)
         self.private("umask 077; mkdir -p no_backup/models/speech no_backup/models/notes")
-        if any(relative.startswith("speech-fast/") for relative, _ in assets):
-            self.private("umask 077; mkdir -p no_backup/models/speech-fast")
+        for folder in ("speech-fast", "whisper", "turbo", "parakeet", "trelis"):
+            if any(relative.startswith(folder + "/") for relative, _ in assets):
+                self.private(f"umask 077; mkdir -p no_backup/models/{folder}")
         for n, (relative, expected) in enumerate(assets, 1):
             self.transfer(relative, expected)
             progress("model_transfer", n, total)
@@ -194,13 +203,18 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", help="Target device from adb devices")
     parser.add_argument("--fast", action="store_true", help="Also install the optional 160 ms encoder")
+    parser.add_argument("--whisper", action="store_true", help="Install the optional Whisper Small benchmark pack")
+    parser.add_argument("--turbo", action="store_true", help="Install the optional Whisper Large v3 Turbo benchmark pack")
+    parser.add_argument("--parakeet", action="store_true", help="Install the English-only Parakeet TDT v2 pack")
+    parser.add_argument("--trelis", action="store_true", help="Install the Trelis Whisper Hinglish INT8 pack")
     args = parser.parse_args(argv)
     phone = Phone(args.serial)
     try:
         progress("usb_check")
         phone.check()
         progress("verify_assets")
-        assets = checked_assets(args.fast)
+        assets = checked_assets(fast=args.fast, whisper=args.whisper, turbo=args.turbo,
+                                parakeet=args.parakeet, trelis=args.trelis)
         progress("build")
         build()
         phone.install(assets)

@@ -86,6 +86,7 @@ class DeployTest(unittest.TestCase):
             self.assertEqual(args[1:], ["dump", "permissions", str(self.apk)])
             result = self.permissions
         else:
+            self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
             self.assertEqual(args[:2], [str(self.adb), "-d"])
             cmd = args[2:]
             if cmd == ["get-state"]:
@@ -122,6 +123,10 @@ class DeployTest(unittest.TestCase):
             self.device_files.pop(words[-1], None)
         else:
             self.assertIn(script, ["umask 077; mkdir -p no_backup/models/speech no_backup/models/notes",
+                                   "umask 077; mkdir -p no_backup/models/whisper",
+                                   "umask 077; mkdir -p no_backup/models/turbo",
+                                   "umask 077; mkdir -p no_backup/models/parakeet",
+                                   "umask 077; mkdir -p no_backup/models/trelis",
                                    "umask 077; mkdir -p no_backup/models/speech-fast"])
         return ""
 
@@ -197,6 +202,32 @@ class DeployTest(unittest.TestCase):
             deploy.main()
         self.assertEqual(self.device_files["no_backup/models/speech-fast/test.onnx"], b"fast")
         self.assertEqual(sum("cat >" in args[-1] for args in self.calls), 1)
+
+    def test_optional_comparison_models_are_independent_and_never_replace_live_speech(self):
+        self.patch(deploy.speech_models, WHISPER_MODELS=[("small.onnx", "", sha(b"small"))],
+                   TRELIS_MODELS=[("test.onnx", "", sha(b"mixed"))],
+                   PARAKEET_MODELS=[("test.onnx", "", sha(b"english"))],
+                   TURBO_MODELS=[("turbo.onnx", "", sha(b"larger"))])
+        self.write("whisper/small.onnx", b"small")
+        self.write("turbo/turbo.onnx", b"invalid")
+        self.run_cli()
+        self.assertEqual(len(self.device_files), 2)
+        with self.assertRaises(ValueError):
+            deploy.checked_assets(turbo=True)
+        deploy.main(["--whisper"])
+        self.assertEqual(len(self.device_files), 3)
+        self.write("turbo/turbo.onnx", b"larger")
+        deploy.main(["--whisper", "--turbo"])
+        self.assertEqual(self.device_files["no_backup/models/speech/test.onnx"], self.speech.read_bytes())
+        self.assertEqual(self.device_files["no_backup/models/whisper/small.onnx"], b"small")
+        self.assertEqual(self.device_files["no_backup/models/turbo/turbo.onnx"], b"larger")
+        self.assertEqual(len(self.device_files), 4)
+        self.write("parakeet/test.onnx", b"english")
+        self.write("trelis/test.onnx", b"mixed")
+        deploy.main(["--parakeet", "--trelis"])
+        self.assertEqual(self.device_files["no_backup/models/trelis/test.onnx"], b"mixed")
+        self.assertEqual(self.device_files["no_backup/models/parakeet/test.onnx"], b"english")
+        self.assertEqual(self.device_files["no_backup/models/speech/test.onnx"], self.speech.read_bytes())
 
     def test_invalid_host_model_does_not_install(self):
         self.notes.write_bytes(b"corrupt")

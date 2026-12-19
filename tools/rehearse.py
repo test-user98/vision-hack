@@ -45,6 +45,7 @@ METRICS = frozenset("""
     max_writer_lag_ms asr_ms diarization_ms notes_ms validation_failures failures
     parse_errors invalid_rows rejected_claims reviewed_claims format_fallbacks summary_retries
     native_errors gpu_fallbacks partial_lag_p95_ms partial_samples recall english
+    stt_load_ms startup_backlog_ms first_input_ms
 """.split())
 
 
@@ -228,6 +229,11 @@ def result(output, clip, paced, recall=False, english=False):
         raise Refused("Handset used a different speech profile. Rebuild both packages.")
     if metrics["paced"] != int(paced) or metrics["duration_ms"] != clip.stats["duration_ms"]:
         raise Refused("Invalid fixture metric schema or duration.")
+    # Decoder startup is wall time. Live input positions use the recorded audio clock.
+    limit = metrics["duration_ms"] if paced else -1
+    if (metrics["stt_load_ms"] < -1 or not -1 <= metrics["startup_backlog_ms"] <= limit
+            or not -1 <= metrics["first_input_ms"] <= limit):
+        raise Refused("Invalid speech startup measurements.")
     metrics["points"] = point_count(metrics)
     return metrics
 

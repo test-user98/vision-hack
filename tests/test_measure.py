@@ -41,7 +41,7 @@ class MeasureTest(unittest.TestCase):
         self.uploads, self.removed, self.commands = [], [], []
         self.issue = ""
         self.english = False
-        self.recall = False
+        self.preset = "balanced"
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
         self.phone_type = stack.enter_context(patch.object(deploy, "Phone"))
@@ -86,16 +86,19 @@ class MeasureTest(unittest.TestCase):
 
     def instrument(self, phone, cmd, timeout):
         self.commands.append(cmd)
-        self.assertEqual(shlex.split(cmd)[:17 if self.recall else 14], [
+        extra = ["-e", "preset", self.preset] if self.preset != "balanced" else []
+        self.assertEqual(shlex.split(cmd)[:14 + len(extra)], [
             "am", "instrument", "-w", "-r", "-e", "class", measure.TEST,
             "-e", "fixture", self.token, "-e", "hint", "en" if self.english else "auto",
-            *(["-e", "preset", "recall"] if self.recall else []), rehearse.RUNNER,
+            *extra, rehearse.RUNNER,
         ])
         if self.issue == "timeout":
             raise subprocess.TimeoutExpired("PRIVATE", timeout)
         if self.issue == "schema":
             return response(unknown="PRIVATE")
-        modes = dict(english=int(self.english), recall=int(self.recall))
+        modes = dict(english=int(self.english))
+        if self.preset != "balanced":
+            modes[self.preset] = 1
         if isinstance(json.loads(self.uploads[-1]), dict):
             return response(duration_ms=len(self.uploads[-2]) // 32, ref_speakers=0,
                             speaker_00=0, solo_ref_words=0, **modes)
@@ -166,7 +169,7 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(set(rows[0]), measure.SCORES.union({"fixture"}))
 
     def test_recall_trial_holds_preset_constant_and_checks_before_scoring(self):
-        self.recall = True
+        self.preset = "recall"
         with contextlib.ExitStack() as stack:
             jobs = []
             stack.enter_context(patch.object(deploy, "main", side_effect=lambda argv: jobs.append("deploy")))
@@ -178,6 +181,42 @@ class MeasureTest(unittest.TestCase):
             self.assertEqual(rows[-1], {"launched": 1, "checks_ok": 1})
             self.assertEqual(jobs, ["deploy", "app", "notes", "launch"])
             self.assertEqual(len(self.removed), 1)
+
+    def test_experimental_presets_are_pinned_to_phone_and_pack(self):
+        for profile in ("beam", "recall125", "whisper", "turbo", "parakeet", "trelis"):
+            self.preset = profile
+            deploy.speech_models.digest.side_effect = ["a"*64, "b"*64]
+            with self.subTest(profile=profile), patch.object(deploy, "main") as install, \
+                    patch.object(measure, "relaunch", return_value=True):
+                row = self.call("--deploy", "--profile", profile, "--fixture", "1")[0]
+                install.assert_called_once_with([] if profile in ("beam", "recall125") else ["--" + profile])
+                self.assertEqual(row[profile], 1)
+                self.assertEqual(row["recall"], 0)
+                self.assertEqual(row["english"], 0)
+
+    def test_trelis_english_hint_timeout_and_missing_profile_echo(self):
+        self.preset, self.english = "trelis", True
+        row = self.call("--profile", "trelis", "--english", "--fixture", "4")[0]
+        self.assertEqual((row["english"], row["trelis"]), (1, 1))
+        self.assertAlmostEqual(rehearse.run_test.call_args.args[2], 3 * 0.4 + 240)
+        clip = rehearse.fixtures(self.root)[0]
+        for output in (response(trelis=1), response(trelis=1, english=1, turbo=1), response(english=1)):
+            with self.assertRaises(rehearse.Refused):
+                measure.scores(output, clip, preset="trelis", english=True)
+
+    def test_profile_and_memory_require_consistent_phone_evidence(self):
+        clip = rehearse.fixtures(self.root)[0]
+        for diff in [dict(recall=1), dict(beam=1, recall=1), dict(beam=1, whisper=1),
+                     dict(beam=1, pss_samples=1), dict(beam=1, pss_samples=1, pss_mean_kb=5, pss_peak_kb=4),
+                     dict(beam=1, pss_peak_kb=42)]:
+            with self.assertRaises(rehearse.Refused):
+                measure.scores(response(**diff), clip, preset="beam")
+        for preset in measure.EXPERIMENTAL:
+            with self.assertRaises(rehearse.Refused):
+                measure.scores(response(), clip, preset=preset)
+            values = dict(pss_samples=5, pss_mean_kb=1234, pss_peak_kb=2222)
+            values[preset] = 1
+            self.assertEqual(measure.scores(response(**values), clip, preset=preset)["pss_samples"], 5)
 
     def test_older_apk_or_mismatched_mode_never_counts_as_an_experiment(self):
         clip = rehearse.fixtures(self.root)[0]
@@ -192,7 +231,7 @@ class MeasureTest(unittest.TestCase):
             with self.assertRaises(rehearse.Refused):
                 measure.scores(raw, clip)
         with self.assertRaises(rehearse.Refused):
-            measure.scores(response(), clip, recall=True)
+            measure.scores(response(), clip, preset="recall")
         with self.assertRaises(rehearse.Refused):
             measure.scores(response(), clip, english=True)
 

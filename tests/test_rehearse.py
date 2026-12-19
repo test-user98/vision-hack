@@ -19,6 +19,8 @@ from tools import deploy, rehearse
 def runner_output(duration=10, paced=0, ok=1, **override):
     metrics = dict.fromkeys(rehearse.METRICS, 0)
     metrics.update(ok=ok, paced=paced, duration_ms=duration, first_partial_ms=-1,
+                   stt_load_ms=17, startup_backlog_ms=0 if paced else -1,
+                   first_input_ms=duration if paced else -1,
                    facts=5, decisions=1, tasks=2)
     metrics.update(override)
     return "\n".join((
@@ -253,6 +255,18 @@ class RehearseTest(unittest.TestCase):
         for self.problem in ("wrong hint", "wrong preset"):
             self.assertEqual(self.run_cli("--kit", "--recall", "--english", expect=1), [])
         self.assertEqual(len(set(self.deleted)), 2)
+
+    def test_startup_positions_use_the_audio_clock_in_paced_mode_only(self):
+        clip = rehearse.inspect(self.file)
+        paced = rehearse.result(runner_output(paced=1), clip, True)
+        self.assertEqual((paced["stt_load_ms"], paced["startup_backlog_ms"], paced["first_input_ms"]),
+                         (17, 0, 10))
+        for mode, fields in ((0, {"startup_backlog_ms": 0}), (0, {"first_input_ms": 0}),
+                             (1, {"first_input_ms": 11}), (1, {"startup_backlog_ms": -2}),
+                             (1, {"startup_backlog_ms": 11}), (1, {"stt_load_ms": -2}),
+                             (1, {"first_input_ms": -2}), (1, {"stt_load_ms": True})):
+            with self.subTest(fields=fields), self.assertRaises(rehearse.Refused):
+                rehearse.result(runner_output(paced=mode, **fields), clip, bool(mode))
 
     def test_stale_or_nonbinary_profile_fields_never_count_as_baseline(self):
         clip = rehearse.inspect(self.file)
