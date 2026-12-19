@@ -71,11 +71,7 @@ internal class Controller(private val context: Context, internal val store: Meet
         }
         // A removed optional pack must never prevent the default recogniser starting.
         val saved = prefs.getString("profile", "balanced")
-        val selected = when {
-            saved == "fast" && fast -> "fast"
-            saved == "cpu" -> "cpu"
-            else -> "balanced"
-        }
+        val selected = saved?.takeIf { it in RunProfile.presets && (it != "fast" || fast) } ?: "balanced"
         if (selected == "fast") readiness["Live transcription"] = true
         val hint = SpeechHint.parse(prefs.getString("speechHint", null))
         change { it.copy(models = readiness, fastInstalled = fast, profile = selected, speechHint = hint) }
@@ -101,7 +97,7 @@ internal class Controller(private val context: Context, internal val store: Meet
     }
 
     override fun profile(value: String) {
-        if (screen.busy || screen.current != null || value !in setOf("cpu", "balanced", "fast")) return
+        if (screen.busy || screen.current != null || value !in RunProfile.presets) return
         if (value == "fast" && !screen.fastInstalled) return
         prefs.edit().putString("profile", value).apply()
         change { it.copy(profile = value) }
@@ -207,7 +203,7 @@ internal class Controller(private val context: Context, internal val store: Meet
         }
     }
 
-    fun stopPlayback() {
+    override fun stopPlayback() {
         playVersion++
         player.stop()
         change { it.copy(playingTurn = null) }

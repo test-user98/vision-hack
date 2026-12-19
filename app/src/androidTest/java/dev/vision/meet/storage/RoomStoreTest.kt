@@ -103,11 +103,27 @@ class RoomStoreTest {
         assertEquals("Jaya", store.get(meeting.id)!!.names["A"])
         assertEquals(2, count("feedback"))
 
-        store.result(meeting.id, turns.map { it.copy(speaker = "B") }, listOf(action.copy(owner = "Speaker B")))
+        store.result(meeting.id, turns.map { it.copy(speaker = "B") }, listOf(action.copy(review = false)))
         val changed = store.get(meeting.id)!!
         assertTrue(changed.facts.single().review)
         assertNull(changed.facts.single().due)
         assertTrue(changed.names.isEmpty())
+
+        // Feedback belongs to the original prediction, even when the edited fields
+        // happen to match a later model's changed guess.
+        for (prediction in listOf(action.copy(owner = "Jaya"), action.copy(due = "Tuesday"))) {
+            store.result(meeting.id, turns, listOf(action))
+            store.correct(meeting.id, corrected.copy(owner = "Jaya"))
+            val replay = turns.map { it.copy(id = it.id + 10) }
+            val conflict = prediction.copy(evidence = listOf(11, 12), review = false)
+            val before = store.get(meeting.id)
+            val ready = meeting.copy(profile = "recall", stage = Stage.READY)
+            assertTrue(runCatching { store.result(meeting.id, replay, listOf(conflict), ready) }.isFailure)
+            assertEquals(before, store.get(meeting.id))
+            store.result(meeting.id, replay, listOf(conflict))
+            assertEquals(conflict.copy(review = true), store.get(meeting.id)!!.facts.single())
+            assertEquals(0L, db.queries().traces(meeting.id).first { it.event == "FEEDBACK_REUSED_COUNT" }.value)
+        }
     }
 
     @Test fun diagnosticsAreBoundedAndAllowlisted() = runBlocking {
@@ -120,6 +136,11 @@ class RoomStoreTest {
         assertTrue(diagnostics.any { it.contains("918 ms") })
         assertFalse(db.queries().traces(meeting.id).any { it.event.contains("sensitive") })
         assertFalse(diagnostics.any { it.contains("sensitive") })
+        val codes = listOf("FIRST_TEXT_MS", "OVERLAP_COUNT", "UNASSIGNED_COUNT",
+            "REVIEW_OVERLAP", "REVIEW_OWNER", "REVIEW_DATE", "REVIEW_DECISION",
+            "REVIEW_SUMMARY", "REVIEW_ACTION")
+        codes.forEach { store.trace(meeting.id, it, 1L) }
+        assertEquals(codes.reversed(), db.queries().traces(meeting.id).take(codes.size).map { it.event })
     }
 
     @Test fun editsFollowOnlyTheUniqueTaskAcrossRegeneratedIdsAndReordering() = runBlocking {
@@ -129,21 +150,42 @@ class RoomStoreTest {
         store.result(meeting.id, turns, listOf(send, book))
         val corrected = send.copy(text = "Send revised proposal", owner = "Maya", due = "Tuesday")
         store.correct(meeting.id, corrected)
+        assertEquals(setOf("OWNER_CORRECTED", "DATE_CORRECTED", "TEXT_CORRECTED", "REVIEW_COUNT"),
+            db.queries().traces(meeting.id).map { it.event }.toSet())
 
         val reordered = listOf(book.copy(id = 1), send.copy(id = 2))
         store.result(meeting.id, turns, reordered)
         assertEquals(listOf(book.copy(id = 1), corrected.copy(id = 2)),
             store.get(meeting.id)!!.facts)
 
+        val replay = turns.map { it.copy(id = it.id + 10) }
+        val renumbered = send.copy(id = 8, evidence = listOf(11, 12))
+        store.result(meeting.id, replay, listOf(renumbered))
+        assertEquals(corrected.copy(id = 8, evidence = listOf(11, 12)), store.get(meeting.id)!!.facts.single())
+        assertEquals(1L, db.queries().traces(meeting.id).first { it.event == "FEEDBACK_REUSED_COUNT" }.value)
+        store.save(meeting.copy(id = "second"))
+        store.result("second", replay, listOf(renumbered))
+        assertEquals(renumbered, store.get("second")!!.facts.single())
+        assertEquals(listOf("REVIEW_COUNT"), db.queries().traces("second").map { it.event })
+
         // Even though the previous ID is present, two matching targets are ambiguous.
-        val duplicates = listOf(send, send.copy(id = 2))
+        val duplicates = listOf(send, send.copy(id = 8, evidence = listOf(1, 2)))
         store.result(meeting.id, turns, duplicates)
         assertEquals(duplicates.map { it.copy(review = true) }, store.get(meeting.id)!!.facts)
+        assertEquals(2L, db.queries().traces(meeting.id).first { it.event == "REVIEW_COUNT" }.value)
 
         // The previous generation is now ambiguous in the opposite direction.
         store.correct(meeting.id, corrected)
         store.result(meeting.id, turns, listOf(send))
         assertEquals(send.copy(review = true), store.get(meeting.id)!!.facts.single())
+        assertEquals(0L, db.queries().traces(meeting.id).first { it.event == "FEEDBACK_REUSED_COUNT" }.value)
+
+        store.correct(meeting.id, send)
+        assertEquals("FACT_CONFIRMED", db.queries().traces(meeting.id).first().event)
+        assertEquals(0L, db.queries().traces(meeting.id).first { it.event == "REVIEW_COUNT" }.value)
+        store.result(meeting.id, replay, listOf(renumbered.copy(review = true)))
+        assertEquals(renumbered, store.get(meeting.id)!!.facts.single())
+        assertEquals(1L, db.queries().traces(meeting.id).first { it.event == "FEEDBACK_REUSED_COUNT" }.value)
     }
 
     @Test fun deletingOneMeetingRemovesAllItsPrivateChildrenOnly() = runBlocking {
@@ -176,6 +218,7 @@ class RoomStoreTest {
         store.result(meeting.id, turns, listOf(action))
         store.reject(meeting.id, action)
         store.reject(meeting.id, action)
+        assertEquals(0L, db.queries().traces(meeting.id).first { it.event == "REVIEW_COUNT" }.value)
         assertEquals(1, count("feedback"))
         assertEquals(0, count("evidence"))
         assertEquals(2, count("turns"))
@@ -219,6 +262,7 @@ class RoomStoreTest {
         store.reject(meeting.id, edited)
         store.result(meeting.id, turns, listOf(action, edited.copy(id = 12)))
         assertTrue(store.get(meeting.id)!!.facts.isEmpty())
+        assertEquals(2L, db.queries().traces(meeting.id).first { it.event == "REJECTION_REUSED_COUNT" }.value)
         val changed = action.copy(owner = "Speaker B")
         store.result(meeting.id, turns, listOf(changed))
         assertEquals(changed, store.get(meeting.id)!!.facts.single())
@@ -232,10 +276,22 @@ class RoomStoreTest {
         val renumbered = action.copy(id = 9, evidence = listOf(11, 12))
         store.result(meeting.id, replayed, listOf(renumbered))
         assertTrue(store.get(meeting.id)!!.facts.isEmpty())
+        assertEquals(1L, db.queries().traces(meeting.id).first { it.event == "REJECTION_REUSED_COUNT" }.value)
 
         val differentAudio = replayed.map { it.copy(startMs = it.startMs + 50, endMs = it.endMs + 50) }
         store.result(meeting.id, differentAudio, listOf(renumbered))
         assertEquals(renumbered, store.get(meeting.id)!!.facts.single())
+        assertEquals(0L, db.queries().traces(meeting.id).first { it.event == "REJECTION_REUSED_COUNT" }.value)
+
+        // Only the previously rejected item comes back. Preserve the corrected note,
+        // links, alias and provenance of the last successful generation together.
+        store.rename(meeting.id, "A", "Mira")
+        store.correct(meeting.id, renumbered.copy(due = "Monday", review = false))
+        val before = store.get(meeting.id)!!
+        val retry = meeting.copy(profile = "recall", stage = Stage.READY)
+        val result = runCatching { store.result(meeting.id, turns, listOf(action), retry) }
+        assertTrue(result.isFailure)
+        assertEquals(before, store.get(meeting.id))
     }
 
     private fun count(table: String): Int = db.openHelper.readableDatabase

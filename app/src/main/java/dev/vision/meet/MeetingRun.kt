@@ -24,6 +24,7 @@ internal class MeetingRun(private val context: Context, private val hub: Control
     private val spoken = mutableListOf<Turn>()
     private val labelled = mutableListOf<Turn>()
     private val notes = mutableListOf<Fact>()
+    private var waitingForTextSince: Long? = null
     private var complete = false
     private var audioProblem = false
 
@@ -64,6 +65,7 @@ internal class MeetingRun(private val context: Context, private val hub: Control
             saved = true
             if (recorder != null) {
                 val requestedStop = requireNotNull(stop)
+                waitingForTextSince = SystemClock.elapsedRealtime()
                 withContext(Dispatchers.IO) {
                     recorder.start(
                         file,
@@ -182,18 +184,29 @@ internal class MeetingRun(private val context: Context, private val hub: Control
         }
     }
 
+    // Start to first UI state update includes initial silence. It is not word latency.
+    private suspend fun firstText(id: String) {
+        val started = waitingForTextSince ?: return
+        waitingForTextSince = null
+        trace(id, "FIRST_TEXT_MS", SystemClock.elapsedRealtime() - started)
+    }
+
     private suspend fun receive(id: String, live: Boolean, event: Update) {
         when (event.kind) {
             Update.Kind.TRACE -> {
                 trace(id, event.text, event.value)
                 if (event.text == "VALIDATION_FAILED") warnings += "Some claims could not be verified."
             }
-            Update.Kind.PARTIAL -> if (live) hub.change { it.copy(partial = event.text) }
+            Update.Kind.PARTIAL -> if (live) {
+                hub.change { it.copy(partial = event.text) }
+                if (event.text.isNotBlank()) firstText(id)
+            }
             Update.Kind.TURN -> {
                 val turn = requireNotNull(event.turn)
                 spoken.add(turn)
                 if (live) {
                     edit(id) { it.copy(turns = it.turns + turn) }
+                    if (turn.text.isNotBlank()) firstText(id)
                     try {
                         store.append(id, turn)
                     } catch (cancel: CancellationException) {
@@ -235,8 +248,11 @@ internal class MeetingRun(private val context: Context, private val hub: Control
         withContext(NonCancellable) {
             if (keepPrior || turns.isEmpty()) store.save(saved)
             else store.result(id, turns, confirmed, finalState = saved)
-            trace(id, "TURN_COUNT", turns.size.toLong())
-            trace(id, "REVIEW_COUNT", confirmed.count { it.review }.toLong())
+            // A retry can preserve corrections or suppress rejected claims. Count the saved outcome.
+            val retained = if (keepPrior) previous?.turns.orEmpty() else turns
+            trace(id, "TURN_COUNT", retained.size.toLong())
+            trace(id, "OVERLAP_COUNT", retained.count { it.overlap }.toLong())
+            trace(id, "UNASSIGNED_COUNT", retained.count { it.speaker == null && !it.overlap }.toLong())
             trace(id, "FINISH_MS", SystemClock.elapsedRealtime() - stoppedAt)
             // A display refresh failure must not overwrite the successfully committed result.
             try {

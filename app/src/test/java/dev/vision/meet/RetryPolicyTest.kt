@@ -25,6 +25,12 @@ class RetryPolicyTest {
         assertTrue(keepExistingResult(old, true, old.turns, old.facts, true))
     }
 
+    @Test fun flaggedReplacementCannotOverrideVerifiedNotesEvenWithoutAnAdapterWarning() {
+        val uncertain = old.facts.map { it.copy(review = true) }
+        assertTrue(keepExistingResult(old, true, old.turns, uncertain, false))
+        assertFalse(keepExistingResult(old.copy(facts = uncertain), true, old.turns, old.facts, false))
+    }
+
     @Test fun newRecordingCanSavePartialResultsAndSuccessfulReplaysCanReplaceOldOnes() {
         assertFalse(keepExistingResult(null, false, emptyList(), emptyList(), true))
         assertFalse(keepExistingResult(old, true, old.turns, old.facts, false))

@@ -29,6 +29,8 @@ enum class SpeechHint(val code: String) {
 internal data class RunProfile(val preset: String, val hint: SpeechHint, val speakerCount: Int? = null) {
     init { require(speakerCount == null || speakerCount in speakerCounts) }
 
+    val blankPenalty get() = if (preset == "recall") 1f else 0f
+
     val key get() = buildString {
         append(preset)
         if (hint != SpeechHint.MIXED) append("/${hint.code}")
@@ -36,11 +38,12 @@ internal data class RunProfile(val preset: String, val hint: SpeechHint, val spe
     }
 
     companion object {
+        val presets = setOf("balanced", "cpu", "fast", "recall")
         val speakerCounts = 2..6
 
         fun parse(key: String): RunProfile {
             val base = RunProfile(
-                key.substringBefore('/').takeIf { it in setOf("balanced", "fast", "cpu") } ?: "balanced",
+                key.substringBefore('/').takeIf { it in presets } ?: "balanced",
                 SpeechHint.parse(key.substringAfter('/', "").substringBefore('/')),
             )
             // Only a canonical, explicit suffix may force a cluster count in the native engine.
@@ -118,6 +121,7 @@ interface Actions {
     fun retry(speakerCount: Int? = null)
     fun play(turnId: Long)
     fun playAll()
+    fun stopPlayback()
     fun rename(speaker: String, name: String)
     fun reject(fact: Fact)
     fun correct(fact: Fact)

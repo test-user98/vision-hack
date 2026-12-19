@@ -204,5 +204,8 @@ class PipelineTest {
         }
         f.replay()
         assertEquals(listOf(false, true, true, true), f.facts.map { it.review })
+        assertEquals(listOf("REVIEW_OVERLAP", "REVIEW_OWNER", "REVIEW_ACTION"),
+            f.updates.filter { it.kind == Update.Kind.TRACE && it.text.startsWith("REVIEW_") }
+                .map { it.text })
     }
 }

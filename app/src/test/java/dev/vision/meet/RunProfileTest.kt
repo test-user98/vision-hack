@@ -1,8 +1,11 @@
 package dev.vision.meet
 
+import dev.vision.meet.speech.canResetEndpoint
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RunProfileTest {
@@ -15,12 +18,31 @@ class RunProfileTest {
     }
 
     @Test fun theLanguageIsIndependentOfTheRuntimeAndEncoder() {
-        for (preset in listOf("cpu", "fast", "balanced")) {
+        for (preset in RunProfile.presets) {
             for (hint in SpeechHint.entries) {
                 val profile = RunProfile(preset, hint)
                 assertEquals(profile, RunProfile.parse(profile.key))
             }
         }
+    }
+
+    @Test fun onlyExplicitRecallRunsAndRetriesApplyTheBlankPenalty() {
+        for (key in listOf("cpu", "fast/en", "balanced", "unknown", "balanced/recall")) {
+            assertEquals(0f, RunProfile.parse(key).blankPenalty, 0f)
+        }
+        val original = RunProfile.parse("recall/hi")
+        assertEquals(1f, original.blankPenalty, 0f)
+        val retry = original.copy(speakerCount = 4)
+        assertEquals("recall/hi/speakers=4", retry.key)
+        assertEquals(1f, RunProfile.parse(retry.key).blankPenalty, 0f)
+        assertEquals("recall/hi", original.key)
+    }
+
+    @Test fun paddingCannotStartANewSegmentBeyondTheRecording() {
+        assertTrue(canResetEndpoint(false, 300_000, 300_000))
+        assertTrue(canResetEndpoint(true, 299_920, 300_000))
+        assertFalse(canResetEndpoint(true, 300_000, 300_000))
+        assertFalse(canResetEndpoint(true, 300_480, 300_000))
     }
 
     @Test fun unrecognisedLanguageLabelsNeverReachTheNativeModel() {
@@ -31,7 +53,7 @@ class RunProfileTest {
     }
 
     @Test fun confirmedCountAppliesOnlyToTheChosenRetry() {
-        for (preset in listOf("cpu", "fast", "balanced")) {
+        for (preset in RunProfile.presets) {
             for (hint in SpeechHint.entries) {
                 val original = RunProfile(preset, hint)
                 for (count in 2..6) {

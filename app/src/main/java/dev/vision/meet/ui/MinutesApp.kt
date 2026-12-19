@@ -240,6 +240,7 @@ private fun DeviceDialog(state: Screen, actions: Actions, close: () -> Unit) {
                     val options = buildList {
                         add("balanced" to "GPU with CPU fallback")
                         add("cpu" to "CPU only")
+                        add("recall" to "Distant voices · beta")
                         if (state.fastInstalled) add("fast" to "Live captions · 160 ms")
                     }
                     options.forEach { (id, title) ->
@@ -255,6 +256,9 @@ private fun DeviceDialog(state: Screen, actions: Actions, close: () -> Unit) {
                             Text(title, color = Ink, fontSize = 14.sp, modifier = Modifier.padding(start = 10.dp))
                         }
                     }
+                }
+                if (state.profile == "recall") {
+                    Text("Distant voices may catch more quiet speech but can substitute incorrect words. Check names, numbers and dates against the audio.", style = Small)
                 }
                 HorizontalDivider()
                 Text("SPEECH LANGUAGE", style = Label)

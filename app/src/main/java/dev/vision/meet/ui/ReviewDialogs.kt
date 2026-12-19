@@ -4,24 +4,32 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.vision.meet.Fact
 import dev.vision.meet.FactType
 import dev.vision.meet.Meeting
+import dev.vision.meet.ReviewPolicy
 import dev.vision.meet.RunProfile
+import dev.vision.meet.Turn
 
 @Composable
 internal fun EditFact(
-    original: Fact, names: Map<String, String>, close: () -> Unit,
-    reject: () -> Unit, save: (Fact) -> Unit,
+    original: Fact, names: Map<String, String>, evidence: List<Turn>,
+    playingTurn: Long?, onPlay: (Long) -> Unit, stopPlayback: () -> Unit,
+    close: () -> Unit, reject: () -> Unit, save: (Fact) -> Unit,
 ) {
     val ownerLabel = resolvedName(original.owner, names).orEmpty()
     var text by remember(original.id) { mutableStateOf(original.text) }
     var owner by remember(original.id) { mutableStateOf(ownerLabel) }
     var due by remember(original.id) { mutableStateOf(original.due.orEmpty()) }
+    var selectedSource by remember(original.id) { mutableStateOf(playingTurn) }
     val action = original.type == FactType.ACTION
     var confirmRemoval by remember(original.id) { mutableStateOf(false) }
     if (confirmRemoval) {
@@ -36,9 +44,17 @@ internal fun EditFact(
 
     AlertDialog(
         onDismissRequest = close,
-        title = { Text(if (original.review) "Check the details" else "Edit note", style = Subheading) },
+        title = {
+            Text(if (original.review) ReviewPolicy.question(original, evidence) else "Edit note", style = Subheading)
+        },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (original.review) {
+                    ReviewSources(evidence, selectedSource, playingTurn) { id ->
+                        selectedSource = id
+                        onPlay(id)
+                    }
+                }
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
@@ -64,7 +80,10 @@ internal fun EditFact(
                     )
                 }
                 Text("Your edits keep the original audio and transcript linked.", style = Small)
-                TextButton(onClick = { confirmRemoval = true }) {
+                TextButton(onClick = {
+                    if (original.review) stopPlayback()
+                    confirmRemoval = true
+                }) {
                     Text("Remove from notes", color = Coral)
                 }
             }
@@ -86,6 +105,30 @@ internal fun EditFact(
             TextButton(onClick = close) { Text(if (original.review) "Decide later" else "Cancel") }
         },
     )
+}
+
+@Composable
+private fun ReviewSources(evidence: List<Turn>, selected: Long?, playingTurn: Long?, onPlay: (Long) -> Unit) {
+    val source = evidence.firstOrNull { it.id == selected } ?: evidence.firstOrNull()
+    if (source == null) {
+        Text("No linked audio", style = Small, color = Honey)
+        return
+    }
+    Column {
+        Text("Source · " + clock(source.startMs), style = Small, color = Spruce)
+        Text(source.text, style = Small, color = Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            evidence.forEach { turn ->
+                val playing = playingTurn == turn.id
+                TextButton(onClick = { onPlay(turn.id) }) {
+                    Icon(if (playing) Icons.Default.Stop else Icons.Default.PlayArrow,
+                        contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text((if (playing) "Stop" else "Play") + " · " + clock(turn.startMs))
+                }
+            }
+        }
+    }
 }
 
 @Composable

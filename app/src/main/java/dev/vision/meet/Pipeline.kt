@@ -82,11 +82,9 @@ internal class Pipeline(
             require(facts.all { it.evidence.isNotEmpty() && it.evidence.all(ids::containsKey) })
             if (facts.isEmpty()) warn("NOTES_FAILED", "No supported notes found. Review the transcript.")
             facts.forEach { fact ->
-                val uncertain = fact.evidence.any { ids.getValue(it).overlap }
-                val unknown = fact.owner?.startsWith("Speaker ") == true &&
-                    fact.evidence.none { ids.getValue(it).speaker == fact.owner.removePrefix("Speaker ") }
-                val checked = fact.copy(review = fact.review || uncertain || unknown)
-                emit(Update(Update.Kind.FACT, fact = checked))
+                val check = ReviewPolicy.check(fact, fact.evidence.map(ids::getValue))
+                if (check != null) emit(Update(Update.Kind.TRACE, "REVIEW_${check.name}"))
+                emit(Update(Update.Kind.FACT, fact = fact.copy(review = check != null)))
             }
             metric("NOTES_MS", notesStart)
         } catch (e: CancellationException) {

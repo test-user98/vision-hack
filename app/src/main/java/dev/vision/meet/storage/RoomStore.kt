@@ -6,6 +6,7 @@ import dev.vision.meet.Detail
 import dev.vision.meet.Fact
 import dev.vision.meet.Meeting
 import dev.vision.meet.MeetingStore
+import dev.vision.meet.ReviewPolicy
 import dev.vision.meet.Stage
 import dev.vision.meet.Turn
 import org.json.JSONArray
@@ -74,29 +75,41 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
                     record(id, "ALIAS_RESET")
                 }
             }
-            // Each model pass numbers facts afresh. The same turn may support multiple
-            // actions. Match the original wording and source, never the ordinal or ID.
+            // Match the model's original task and audio spans in either citation order.
+            // Only the full signature can authorise reuse, including speaker, utterance,
+            // overlap, original owner and date. Neither generation may be ambiguous.
             val oldLinks = if (hasEdits) evidenceByFact(id) else emptyMap()
+            val priorByTask = if (!hasEdits) emptyMap() else previous.groupBy { row ->
+                row.toFact(oldLinks.getValue(row.id)).copy(text = row.sourceText).taskKey(original)
+            }
+            val occurrences = if (!hasEdits) emptyMap() else facts.groupingBy { it.taskKey(byId) }.eachCount()
             val rejected = dao.rejections(id).toSet()
             val accepted = if (rejected.isEmpty()) facts
                 else facts.filterNot { it.signature(byId) in rejected }
+            // A failed replacement rolls back alias changes too. MeetingRun restores the old
+            // metadata on failure. A replay of only rejected items must never erase good notes.
+            check(previous.isEmpty() || accepted.isNotEmpty() || finalState == null) {
+                "No new notes remained after checking prior rejections"
+            }
             val current = accepted.mapIndexed { position, candidate ->
-                val sameEvidence = previous.filter {
-                    it.type == candidate.type && oldLinks[it.id] == candidate.evidence
-                }
-                val old = sameEvidence.singleOrNull { it.sourceText == candidate.text }
-                val unique = old != null && facts.count {
-                    it.type == candidate.type && it.evidence == candidate.evidence &&
-                        it.text == candidate.text
-                } == 1
+                if (!hasEdits) return@mapIndexed FactRow.from(id, position, candidate, false)
+                val key = candidate.taskKey(byId)
+                val matches = priorByTask[key].orEmpty()
+                val old = matches.singleOrNull()
                 when {
-                    old != null && old.edited && unique && candidate.evidence.all {
-                        byId.getValue(it).sameSource(original[it])
-                    } -> old.copy(id = candidate.id, position = position)
-                    sameEvidence.any { it.edited } && (!unique || old.edited) ->
+                    old != null && old.edited && occurrences[key] == 1 &&
+                        old.sourceSignature == candidate.signature(byId) ->
+                        old.copy(id = candidate.id, position = position)
+                    matches.any { it.edited } ->
                         FactRow.from(id, position, candidate.copy(review = true), false)
                     else -> FactRow.from(id, position, candidate, false)
                 }
+            }
+
+            // Reconciling human corrections may reveal conflicts invisible to the model.
+            // Do this before saving a new profile, clearing facts or replacing evidence.
+            check(finalState == null || previous.none { !it.review } || current.none { it.review }) {
+                "Conflicting retry needs review. Kept the previous notes."
             }
 
             // Shared transaction: a failed replacement rolls back the old transcript,
@@ -112,8 +125,18 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
                     EvidenceRow(id, fact.id, position, turnId)
                 }
             })
+            if (previous.isNotEmpty() || rejected.isNotEmpty()) {
+                record(id, "FEEDBACK_REUSED_COUNT", current.count { it.edited }.toLong())
+                record(id, "REJECTION_REUSED_COUNT", (facts.size - accepted.size).toLong())
+            }
+            record(id, "REVIEW_COUNT", current.count { it.review }.toLong())
         }
     }
+
+    private fun Fact.taskKey(turns: Map<Long, Turn>) = Triple(type, text, evidence
+        .map { turns.getValue(it) }
+        .sortedWith(compareBy<Turn>({ it.startMs }, { it.endMs }))
+        .map { it.startMs to it.endMs })
 
     private fun Turn.sameSource(other: Turn?): Boolean =
         other != null && startMs == other.startMs && endMs == other.endMs &&
@@ -131,7 +154,8 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
         dao.recordFeedback(
             FeedbackRow(id, "FACT", fact.id.toString(), prior.snapshot(), fact.snapshot())
         )
-        record(id, "FACT_EDIT")
+        record(id, "REVIEW_COUNT", dao.facts(id).count { it.review }.toLong())
+        ReviewPolicy.feedback(prior, fact).forEach { record(id, it) }
     }
 
     override suspend fun reject(id: String, fact: Fact) = db.withTransaction {
@@ -144,6 +168,7 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
                 sourceTarget = row.sourceSignature)
         )
         dao.deleteFact(id, fact.id)
+        record(id, "REVIEW_COUNT", dao.facts(id).count { it.review }.toLong())
         record(id, "FACT_REJECT")
     }
 
@@ -188,7 +213,7 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
     }
 
     override suspend fun diagnostics(id: String): List<String> =
-        dao.traces(id).groupBy { it.event }.values.take(12).map { group ->
+        dao.traces(id).groupBy { it.event }.values.map { group ->
             val latest = group.first()
             val unit = when {
                 latest.event.endsWith("_MS") -> " · ${latest.value} ms"
@@ -220,7 +245,8 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
             "CAPTURE_FAILED" to "Audio capture failed",
             "CAPTURE_INTERRUPTED" to "Audio interrupted",
             "STT_LOAD_MS" to "Speech model loaded",
-            "STT_LAG_MS" to "Transcript lag",
+            "STT_LAG_MS" to "Unread audio backlog",
+            "FIRST_TEXT_MS" to "Recording start to first text",
             "STT_REPLAY_MS" to "Audio reprocessed",
             "STT_FAILED" to "Transcription failed",
             "STT_SKIPPED" to "Transcription skipped",
@@ -232,6 +258,14 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
             "NOTES_SKIPPED" to "Notes skipped",
             "TURN_COUNT" to "Turns",
             "REVIEW_COUNT" to "For review",
+            "OVERLAP_COUNT" to "Turns with overlapping voices",
+            "UNASSIGNED_COUNT" to "Turns with unknown speaker",
+            "REVIEW_OVERLAP" to "Check overlapping speech",
+            "REVIEW_OWNER" to "Check the owner",
+            "REVIEW_DATE" to "Check the date",
+            "REVIEW_DECISION" to "Check the decision",
+            "REVIEW_SUMMARY" to "Check the summary",
+            "REVIEW_ACTION" to "Check the action",
             "FINISH_MS" to "Final processing",
             "RECOVERED" to "Recovered recording",
             "GPU_FALLBACK" to "Using CPU fallback",
@@ -249,6 +283,12 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
             "NETWORK_DISABLED" to "Offline",
             "SPEAKER_EDIT" to "Speaker corrected",
             "FACT_EDIT" to "Note confirmed or edited",
+            "FACT_CONFIRMED" to "Note confirmed",
+            "OWNER_CORRECTED" to "Owner corrected",
+            "DATE_CORRECTED" to "Date corrected",
+            "TEXT_CORRECTED" to "Note text corrected",
+            "FEEDBACK_REUSED_COUNT" to "Corrections and confirmations reused",
+            "REJECTION_REUSED_COUNT" to "Rejected notes suppressed",
             "FACT_REJECT" to "Note removed",
             "ALIAS_RESET" to "Speaker match uncertain",
             "OTHER" to "Other event"

@@ -16,8 +16,13 @@ import java.io.File
 private const val RATE = 16_000
 private const val LEAD_MS = 240L
 
+// A reset at or beyond the recording's end would leave late tokens with no real audio interval.
+internal fun canResetEndpoint(finishing: Boolean, decodedMs: Long, recordedMs: Long) =
+    !finishing || decodedMs < recordedMs
+
 class SherpaSpeech(
-    root: File, fast: Boolean = false, private val hint: SpeechHint = SpeechHint.MIXED
+    root: File, fast: Boolean = false, private val hint: SpeechHint = SpeechHint.MIXED,
+    private val blankPenalty: Float = 0f,
 ) : SpeechEngine {
     // A profile pins the encoder, its byte length and the sample-clock advance
     // together. Both exports share the original decoder, joiner and vocabulary.
@@ -37,6 +42,7 @@ class SherpaSpeech(
     override fun start(onPartial: (String) -> Unit, onTurn: (Turn) -> Unit): StreamingSpeech {
         check(available()) { "Speech model files missing or incomplete" }
         val config = OnlineRecognizerConfig(
+            blankPenalty = blankPenalty,
             modelConfig = OnlineModelConfig(
                 transducer = OnlineTransducerModelConfig(
                     encoder = encoder.path, decoder = decoder.path, joiner = joiner.path,
@@ -103,7 +109,7 @@ private class Session(
             recognizer.decode(stream)
             // Never timestamp with callback time. Disk replay can run faster than real time.
             decodedMs += stepMs
-            if (recognizer.isEndpoint(stream)) {
+            if (recognizer.isEndpoint(stream) && canResetEndpoint(finished, decodedMs, accepted * 1000 / RATE)) {
                 commit()
                 recognizer.reset(stream)
                 segmentMs = decodedMs

@@ -2,6 +2,7 @@ package dev.vision.meet.ui
 
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.runtime.mutableStateOf
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.vision.meet.*
 import org.junit.Assert.assertEquals
@@ -34,7 +35,9 @@ class MinutesAppTest {
         compose.onNodeWithContentDescription("On-device models and diagnostics").performClick()
         compose.onNodeWithText("Live captions · 160 ms").assertDoesNotExist()
         compose.onNodeWithText("GPU with CPU fallback").assertIsSelected()
-        compose.onNodeWithText("CPU only").assertIsNotSelected().performClick()
+        compose.onNodeWithText("Distant voices · beta").performScrollTo().assertIsNotSelected().performClick()
+        compose.runOnIdle { assertEquals("recall", actions.selectedProfile) }
+        compose.onNodeWithText("CPU only").performScrollTo().assertIsNotSelected().performClick()
         compose.onNodeWithText("Done").performClick()
         library.performScrollToNode(hasText("Start recording"))
         compose.onNodeWithText("Start recording").performClick()
@@ -62,6 +65,7 @@ class MinutesAppTest {
 
     @Test fun evidenceTapOpensTranscriptAndPlaysExactTurn() {
         show()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("00:14"))
         compose.onNodeWithText("00:14").performClick()
         compose.onNodeWithText("Transcript").assertIsSelected()
         compose.onNodeWithText(turn.text).assertIsDisplayed()
@@ -69,22 +73,62 @@ class MinutesAppTest {
     }
 
     @Test fun correctionPreservesSourceAndClearsUncertainty() {
-        show()
+        val updated = Turn(9, 18_000, 19_800, "Actually, make it Monday.", "A")
+        val linked = task.copy(evidence = listOf(turn.id, updated.id))
+        val current = detail.copy(turns = listOf(turn, updated), facts = listOf(linked))
+        val playing = mutableStateOf<Long?>(null)
+        compose.setContent { MinutesApp(state.copy(current = current, playingTurn = playing.value), actions) }
+        val prompt = "Is this the final due date?"
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(prompt))
+        compose.onNodeWithText(prompt).assertIsDisplayed()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Review"))
         compose.onNodeWithText("Review").performClick()
-        compose.onNode(hasSetTextAction() and hasText("Friday")).performTextReplacement("Monday")
+        compose.onNode(hasText(prompt) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        compose.onNodeWithText(turn.text).assertIsDisplayed()
+        compose.onNode(hasSetTextAction() and hasText("Friday")).performScrollTo().performTextReplacement("Monday")
+        compose.onNodeWithText("Play · 00:14").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(turn.id, actions.played)
+            assertNull(actions.corrected)
+            playing.value = actions.played
+        }
+        compose.onNodeWithText("Stop · 00:14").assertExists()
+        compose.onNodeWithText("Play · 00:18").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(updated.id, actions.played)
+            playing.value = actions.played
+        }
+        compose.onNodeWithText("Stop · 00:18").assertExists()
+        compose.runOnIdle { playing.value = null }
+        compose.onNodeWithText("Source · 00:18").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(updated.text).assertExists()
+        compose.onNodeWithText(turn.text).assertDoesNotExist()
+        compose.onNode(hasSetTextAction() and hasText("Monday")).assertExists()
         compose.onNodeWithText("Confirm").performClick()
-        compose.runOnIdle { assertEquals(task.copy(due = "Monday", review = false), actions.corrected) }
+        compose.runOnIdle { assertEquals(linked.copy(due = "Monday", review = false), actions.corrected) }
     }
 
     @Test fun unsupportedClaimRequiresConfirmationToRemove() {
-        show()
+        val undated = task.copy(due = null)
+        show(state.copy(current = detail.copy(facts = listOf(undated))))
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Review"))
+        compose.onNodeWithText("Date unverified", substring = true).assertExists()
         compose.onNodeWithText("Review").performClick()
+        compose.onNodeWithText("Play · 00:14").performScrollTo().performClick()
+        compose.onNodeWithText("Decide later").performClick()
+        compose.runOnIdle {
+            assertEquals(1, actions.playbackStops)
+            assertNull(actions.corrected)
+        }
+        compose.onNodeWithText("Review").performClick()
+        compose.onNodeWithText("Play · 00:14").performScrollTo().performClick()
         compose.onNodeWithText("Remove from notes").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(2, actions.playbackStops) }
         compose.onNodeWithText("Cancel").performClick()
         compose.runOnIdle { assertNull(actions.rejected) }
         compose.onNodeWithText("Remove from notes").performScrollTo().performClick()
         compose.onNodeWithText("Remove").performClick()
-        compose.runOnIdle { assertEquals(task, actions.rejected) }
+        compose.runOnIdle { assertEquals(undated, actions.rejected) }
     }
 
     @Test fun namedSpeakerCanBecomeAnonymousAgain() {
@@ -147,6 +191,7 @@ private class UiActions : Actions {
     var selectedProfile = ""
     var chosenHint: SpeechHint? = null
     var played = -1L
+    var playbackStops = 0
     var renamed: Pair<String, String>? = null
     var corrected: Fact? = null
     var rejected: Fact? = null
@@ -156,6 +201,7 @@ private class UiActions : Actions {
     override fun profile(value: String) { selectedProfile = value }
     override fun hint(value: SpeechHint) { chosenHint = value }
     override fun play(turnId: Long) { played = turnId }
+    override fun stopPlayback() { playbackStops++ }
     override fun playAll() { played = 0L }
     override fun rename(speaker: String, name: String) { renamed = speaker to name }
     override fun correct(fact: Fact) { corrected = fact }

@@ -141,10 +141,18 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
     }
 
     editing?.let { fact ->
-        EditFact(fact, detail.names, close = { editing = null }, reject = {
-            actions.reject(fact)
-            editing = null
-        }) {
+        EditFact(
+            fact, detail.names, evidence = fact.evidence.mapNotNull(turns::get),
+            playingTurn = play, onPlay = actions::play, stopPlayback = actions::stopPlayback,
+            close = {
+                if (fact.review) actions.stopPlayback()
+                editing = null
+            },
+            reject = {
+                actions.reject(fact)
+                editing = null
+            },
+        ) {
             actions.correct(it)
             editing = null
         }
@@ -274,11 +282,14 @@ private fun NoteCard(
     onEdit: () -> Unit, onEvidence: (Turn) -> Unit,
 ) {
     Panel(background = if (fact.review) Cream else Color.White) {
-        if (fact.review) Text("CHECK DETAILS", style = Label, color = Honey)
+        if (fact.review) {
+            Text(ReviewPolicy.question(fact, evidence), style = Small, color = Honey, fontWeight = FontWeight.SemiBold)
+        }
         Text(fact.text, style = Body, fontWeight = if (fact.type == FactType.ACTION) FontWeight.SemiBold else FontWeight.Normal)
         if (fact.type == FactType.ACTION) {
             val owner = resolvedName(fact.owner, names) ?: if (fact.review) "Owner unclear" else "Open"
-            Text(owner + "  ·  " + (fact.due?.let { "Due $it" } ?: "No due date"), style = Small, color = Ink)
+            val date = fact.due?.let { "Due $it" } ?: if (fact.review) "Date unverified" else "No due date"
+            Text("$owner  ·  $date", style = Small, color = Ink)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
