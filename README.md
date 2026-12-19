@@ -14,6 +14,10 @@ Requirements include an ARM64 Android 12+ phone, a USB data cable, Python 3.9+, 
 
 For a repeat build run `python3 tools/deploy.py`. Do not uninstall to update. Uninstalling or clearing storage destroys recordings and model packs. The GitHub debug APK alone does not contain weights. Installing a differently signed APK over an existing build is intentionally unsupported.
 
+### If the local Gradle build is slow
+
+After Java, the Android SDK and standard packs are installed, the successful push workflow for the exact current main commit can supply both APKs. Use this option separately from a local install. It requires the GitHub CLI with access to this repository. Run `python3 tools/ci_install.py --run-id NUMBER` with the completed GitHub Actions run ID from the URL. The installer checks the workflow, commit, digest, packages and permissions. It signs both packages with the usual Mac Android debug certificate, creating a debug key only when none exists. It never replaces an existing key or removes the app. Follow with `python3 tools/rehearse.py --kit --directory "$HOME/Desktop/your-test-wavs"` to use that matching test package. Keep keys, inputs and outputs out of Git.
+
 ## Language and model settings
 
 Tap the tuning icon on Home. Leave the language on **Auto** for Hinglish. For a single-language meeting, choose **English** or **Hindi**. A hint can change the script and cause omissions in the other language. It applies only to future recordings and retries. The raw recording stays unchanged. To fix a wrong hint, return to Home, change it, reopen the meeting, then choose **Regenerate notes** in the meeting menu. Check the language used for a saved result under **Diagnostics**.
