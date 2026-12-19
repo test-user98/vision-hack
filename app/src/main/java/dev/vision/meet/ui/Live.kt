@@ -59,7 +59,7 @@ private fun RecordingHeader(detail: Detail, level: Float, compact: Boolean) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(9.dp).background(Coral, CircleShape))
-            Text("RECORDING", modifier = Modifier.padding(start = 7.dp), style = Label, color = Coral)
+            Text(if (detail.meeting.durationMs == 0L) "STARTING MICROPHONE" else "RECORDING", modifier = Modifier.padding(start = 7.dp), style = Label, color = Coral)
         }
         Text(detail.meeting.title, style = Subheading, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Column(

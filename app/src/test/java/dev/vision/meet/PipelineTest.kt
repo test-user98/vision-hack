@@ -1,0 +1,208 @@
+package dev.vision.meet
+
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class PipelineTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    private val raw = Turn(1, 0, 100, "I will send the proposal.")
+    private val labelled = raw.copy(id = 9, speaker = "B")
+    private val action = Fact(1, FactType.ACTION, "Send the proposal", listOf(9L), "Speaker B")
+
+    private inner class Fixture {
+        val file = temporary.newFile().apply { writeBytes(ByteArray(3200)) }
+        val samples = mutableListOf<Short>()
+        val stages = mutableListOf<String>()
+        val updates = mutableListOf<Update>()
+        val labels get() = updates.filter { it.kind == Update.Kind.LABEL }.map { it.turn }
+        val facts get() = updates.mapNotNull { it.fact }
+        var speechReady = true
+        var notesReady = true
+        var failDecoder = false
+        var classify: () -> List<Turn> = { listOf(labelled) }
+        var extract: (List<Turn>) -> List<Fact> = { listOf(action) }
+
+        val pipeline = Pipeline(
+            speech = object : SpeechEngine {
+                override fun available() = speechReady
+                override fun start(onPartial: (String) -> Unit, onTurn: (Turn) -> Unit): StreamingSpeech {
+                    stages.add("start")
+                    return object : StreamingSpeech {
+                        override fun accept(samples: ShortArray) {
+                            if (failDecoder) error("private audio detail")
+                            this@Fixture.samples.addAll(samples.asList())
+                            onPartial("I will")
+                        }
+                        override fun finish() {
+                            stages.add("finish")
+                            onTurn(raw)
+                        }
+                        override fun close() { stages.add("close") }
+                    }
+                }
+            },
+            speakers = object : SpeakerEngine {
+                override fun available() = true
+                override fun label(pcm: File, turns: List<Turn>): List<Turn> {
+                    stages.add("label")
+                    assertEquals(file, pcm)
+                    assertEquals(listOf(raw), turns)
+                    return classify()
+                }
+            },
+            notes = object : NotesEngine {
+                override fun available() = notesReady
+                override suspend fun generate(turns: List<Turn>, startedAt: Long): List<Fact> {
+                    stages.add("notes")
+                    assertEquals(123L, startedAt)
+                    return extract(turns)
+                }
+            },
+            now = { 0L },
+            emit = { updates.add(it) },
+        )
+
+        suspend fun replay() = pipeline.run(file, 123L) { true }
+
+        fun assertWarned(event: String) {
+            assertTrue(updates.any { it.kind == Update.Kind.TRACE && it.text == event })
+            assertTrue(updates.any { it.kind == Update.Kind.WARNING })
+        }
+    }
+
+    @Test fun liveDecoderFollowsWriterThenDrainsTailBeforeLabellingAndNotes() = runTest {
+        val f = Fixture()
+        val pcm = ShortArray(3323) { (it * 823 - 32768).toShort() }
+        val bytes = ByteBuffer.allocate(pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+        bytes.asShortBuffer().put(pcm)
+        // The writer pauses in the middle of sample 1,601.
+        f.file.writeBytes(bytes.array().copyOfRange(0, 3201))
+        var stopped = false
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            f.pipeline.run(f.file, 123L) { stopped }
+        }
+        assertEquals(1600, f.samples.size)
+        assertTrue(f.updates.any { it.kind == Update.Kind.PARTIAL && it.text == "I will" })
+        assertEquals(listOf("start"), f.stages)
+        f.file.appendBytes(bytes.array().copyOfRange(3201, bytes.capacity()))
+        stopped = true
+        job.join()
+        assertArrayEquals(pcm, f.samples.toShortArray())
+        assertEquals(listOf("start", "finish", "close", "label", "notes"), f.stages)
+        assertEquals(listOf(labelled), f.labels)
+        assertEquals(listOf(action), f.facts)
+        val important = setOf(Update.Kind.TURN, Update.Kind.LABEL, Update.Kind.FACT)
+        assertEquals(important.toList(), f.updates.map { it.kind }.filter { it in important })
+    }
+
+    @Test fun recoveryDropsOnlyTheTornByteAndSuppressesStaleLiveDrafts() = runTest {
+        val f = Fixture()
+        val original = byteArrayOf(0, -128, -1, 127, 1, 0, 42)
+        f.file.writeBytes(original)
+        f.replay()
+        assertArrayEquals(shortArrayOf(Short.MIN_VALUE, Short.MAX_VALUE, 1), f.samples.toShortArray())
+        assertArrayEquals(original, f.file.readBytes())
+        assertFalse(f.updates.any { it.kind == Update.Kind.PARTIAL })
+        assertTrue(f.updates.any { it.kind == Update.Kind.TRACE && it.text == "STT_REPLAY_MS" })
+    }
+
+    @Test fun missingSpeechModelNeverOpensDecoderOrPublishesInventedText() = runTest {
+        val f = Fixture().apply { speechReady = false }
+        f.replay()
+        f.assertWarned("STT_SKIPPED")
+        assertTrue(f.stages.isEmpty())
+        assertTrue(f.updates.none { it.turn != null || it.fact != null })
+    }
+
+    @Test fun failedDecoderReleasesResourcesAndKeepsAudioAndErrorDetailsPrivate() = runTest {
+        val f = Fixture().apply { failDecoder = true }
+        val saved = f.file.readBytes()
+        f.replay()
+        f.assertWarned("STT_FAILED")
+        assertEquals(listOf("start", "close"), f.stages)
+        assertArrayEquals(saved, f.file.readBytes())
+        assertFalse(f.updates.any { it.text.contains("private audio detail") })
+        assertTrue(f.facts.isEmpty())
+    }
+
+    @Test fun cancellingAnOpenRecordingClosesWithoutPretendingItWasSealed() = runTest {
+        val f = Fixture()
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            f.pipeline.run(f.file, 123L) { false }
+        }
+        job.cancelAndJoin()
+        assertEquals(listOf("start", "close"), f.stages)
+        assertTrue(f.updates.none { it.kind == Update.Kind.WARNING || it.fact != null })
+    }
+
+    @Test fun missingOrFailedNotesRetainSpeakerTranscript() = runTest {
+        for (ready in listOf(false, true)) {
+            val f = Fixture().apply {
+                notesReady = ready
+                extract = { error("generation failed") }
+            }
+            f.replay()
+            f.assertWarned(if (ready) "NOTES_FAILED" else "NOTES_SKIPPED")
+            assertEquals(listOf(labelled), f.labels)
+            assertTrue(f.facts.isEmpty())
+        }
+    }
+
+    @Test fun failedSpeakerPassRetainsTranscriptAndRequiresReviewOfUnknownOwner() = runTest {
+        val f = Fixture().apply {
+            classify = { error("clustering unavailable") }
+            extract = { turns -> listOf(action.copy(evidence = listOf(turns.single().id))) }
+        }
+        f.replay()
+        f.assertWarned("SPEAKER_FAILED")
+        assertNull(f.labels.single()?.speaker)
+        assertEquals(listOf(raw), f.labels)
+        assertTrue(f.facts.single().review)
+    }
+
+    @Test fun invalidEvidenceOrDuplicateIdsPreventPartialPublicationOfBatch() = runTest {
+        for (bad in listOf(
+            action.copy(id = 2, evidence = emptyList()),
+            action.copy(id = 2, evidence = listOf(labelled.id, raw.id)),
+            action.copy(text = "Duplicate ID"),
+        )) {
+            val f = Fixture().apply { extract = { listOf(action, bad) } }
+            f.replay()
+            f.assertWarned("NOTES_FAILED")
+            assertTrue(f.facts.isEmpty())
+            assertEquals(listOf(labelled), f.labels)
+        }
+    }
+
+    @Test fun overlapOrUnsupportedOwnershipTriggersReviewEvenWithValidIds() = runTest {
+        val uncertain = Turn(10, 105, 180, "Actually Tuesday", overlap = true)
+        val f = Fixture().apply {
+            classify = { listOf(labelled, uncertain) }
+            extract = { turns ->
+                assertEquals(listOf(labelled, uncertain), turns)
+                listOf(
+                    action,
+                    action.copy(id = 2, evidence = listOf(9L, 10L)),
+                    action.copy(id = 3, owner = "Speaker C"),
+                    action.copy(id = 4, review = true),
+                )
+            }
+        }
+        f.replay()
+        assertEquals(listOf(false, true, true, true), f.facts.map { it.review })
+    }
+}
