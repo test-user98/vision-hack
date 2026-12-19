@@ -6,17 +6,17 @@ Continue the Vision Hack build in the vision-hack checkout, branch main. Read th
 
 ## Running now
 
-19 Dec 2026, 12:49 IST. Mac development setup started by the owner. The toolchain and the larger models are downloading. Check .local/speech-setup.log, .local/notes-setup.log and .tools/sdk. External PIDs are unavailable from the restricted shell. No user measurement is available from the phone yet.
+19 Dec 2026, 12:55 IST. The seven default models and runtime passed file verification on the Mac. The JDK and Android SDK are still unavailable. Check .local/speech-setup.log, .local/notes-setup.log and .tools/sdk. External PIDs are unavailable from the restricted shell. No user measurement is available from the phone yet.
 
 ## Queued
 
-1. Verify Java, SDK, the seven model files and AAR. Android build and tests are required before deployment.
+1. Verify Java and the SDK. Android build and tests are required before deployment.
 2. Install privately via tools/deploy.py after authorising the connected phone. Rehearse cold restart, speaker overlap, review, replay and deletion offline.
 3. Confirm source publication and GitHub CI. Never force push. Follow [acceptance criteria](rollout.md) before calling the product ready.
 
 ## Evidence
 
-Eight incremental source commits plus delivery docs. Five smaller model hashes verified. Samsung exposes MTP and an ADB interface. Independent reviews covered the adapters, coordinator, UX, Room and host utilities. 28 host tests passed, including mock deployment and isolated Git handoff. 44 JVM and 18 Android tests are written and awaiting a toolchain.
+Ten incremental source commits including delivery docs. The optional extra speech encoder is excluded from the first installation. Samsung exposes MTP and an ADB interface. Independent reviews covered the adapters, coordinator, UX, Room and host utilities. 29 host tests passed, including mock deployment and isolated Git handoff. 44 JVM and 19 Android tests are written and awaiting a toolchain.
 
 ## Blockers
 
