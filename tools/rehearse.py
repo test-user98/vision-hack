@@ -34,7 +34,7 @@ RUNNER = TEST_PACKAGE + "/androidx.test.runner.AndroidJUnitRunner"
 TEST_CLASS = "dev.vision.meet.FixtureReplayTest"
 METRICS = frozenset("""
     ok paced duration_ms elapsed_ms after_stop_ms first_partial_ms turns words
-    speakers overlaps facts decisions tasks review missing_evidence pss_kb pss_peak_kb
+    speakers overlaps facts decisions tasks review missing_evidence pss_kb pss_peak_kb pss_mean_kb
     max_writer_lag_ms asr_ms diarization_ms notes_ms validation_failures failures
 """.split())
 

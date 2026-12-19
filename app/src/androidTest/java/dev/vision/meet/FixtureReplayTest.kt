@@ -57,7 +57,7 @@ class FixtureReplayTest {
                     // Debug.getPss samples this instrumentation process only. Short spikes can be missed.
                     val sampler = launch(Dispatchers.IO) {
                         while (isActive) {
-                            stats.peak = maxOf(stats.peak, Debug.getPss())
+                            stats.samplePss()
                             delay(500)
                         }
                     }
@@ -109,7 +109,9 @@ class FixtureReplayTest {
 
     private inner class Stats(paced: Boolean) {
         var start = 0L
-        var peak = 0L
+        private var peak = 0L
+        private var totalPss = 0L
+        private var samples = 0L
         var lag = 0L
         private val ids = mutableSetOf<Long>()
         private val voices = mutableSetOf<String>()
@@ -158,11 +160,18 @@ class FixtureReplayTest {
             }
         }
 
+        fun samplePss(): Long = Debug.getPss().also {
+            peak = maxOf(peak, it)
+            totalPss += it
+            samples++
+        }
+
         fun finish(): String {
             values["turns"] = ids.size.toLong()
             values["speakers"] = voices.size.toLong()
-            values["pss_kb"] = Debug.getPss()
-            values["pss_peak_kb"] = maxOf(values.getValue("pss_kb"), peak)
+            values["pss_kb"] = samplePss()
+            values["pss_peak_kb"] = peak
+            values["pss_mean_kb"] = (totalPss + samples / 2) / samples // Nearest whole KiB.
             values["max_writer_lag_ms"] = lag
             val success = values["failures"] == 0L && values["missing_evidence"] == 0L &&
                 ids.isNotEmpty() && voices.isNotEmpty() && values.getValue("facts") > 0L

@@ -7,10 +7,13 @@ authorised device explicitly when several devices are attached.
 
 import argparse
 from contextlib import suppress
+from datetime import datetime, timezone
+import json
 from pathlib import Path
 import re
 import shlex
 import subprocess
+import tempfile
 
 if __package__:
     from . import notes_models, speech_models
@@ -25,6 +28,32 @@ ADB = SDK / "platform-tools" / "adb"
 AAPT = SDK / "build-tools" / "35.0.0" / "aapt"
 APK = ROOT / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
 PACKAGE = "dev.vision.meet"
+STAGES = {"usb_check", "verify_assets", "build", "idle_check", "install",
+          "model_transfer", "launch", "launched"}
+
+
+def progress(stage, verified=0, total=0):
+    """Replace the last-known stage atomically. Never persist ADB output or identifiers."""
+    if type(stage) is not str or stage not in STAGES:
+        return
+    if type(verified) is not int or type(total) is not int or not 0 <= verified <= total:
+        return
+    folder = ROOT / ".local"
+    with suppress(OSError):
+        if folder.is_symlink():
+            return
+        folder.mkdir(exist_ok=True)
+        snapshot = {"stage": stage, "utc": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        if stage in {"model_transfer", "launch", "launched"}:
+            snapshot.update(verified=verified, total=total)
+        temp = tempfile.NamedTemporaryFile(dir=folder, mode="w", encoding="ascii", delete=False)
+        try:
+            with temp:
+                json.dump(snapshot, temp)
+                temp.write("\n")
+            Path(temp.name).replace(folder / "deployment.json")
+        finally:
+            Path(temp.name).unlink(missing_ok=True)
 
 
 def checked_assets(fast=False):
@@ -137,21 +166,28 @@ class Phone:
 
     def install(self, assets):
         # Package replacement stops the running process. Never interrupt a meeting.
+        progress("idle_check")
         active = self.adb("shell", "-T", SERVICE_CHECK)
         if active == "active":
             raise RuntimeError("Finish the active meeting or notes processing before updating Minutes")
         if active != "idle":
             raise RuntimeError("Could not confirm Minutes is idle. Check USB debugging and retry.")
+        progress("install")
         if "Success" not in self.adb("install", "-r", str(APK)):
             raise RuntimeError("APK install failed. Existing app data was left in place.")
+        total = len(assets)
+        progress("model_transfer", 0, total)
         self.private("umask 077; mkdir -p no_backup/models/speech no_backup/models/notes")
         if any(relative.startswith("speech-fast/") for relative, _ in assets):
             self.private("umask 077; mkdir -p no_backup/models/speech-fast")
-        for relative, expected in assets:
+        for n, (relative, expected) in enumerate(assets, 1):
             self.transfer(relative, expected)
+            progress("model_transfer", n, total)
+        progress("launch", total, total)
         launched = self.adb("shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
         if "Status: ok" not in launched:
             raise RuntimeError("Unable to confirm that Minutes launched")
+        progress("launched", total, total)
 
 
 def main():
@@ -161,8 +197,11 @@ def main():
     args = parser.parse_args()
     phone = Phone(args.serial)
     try:
+        progress("usb_check")
         phone.check()
+        progress("verify_assets")
         assets = checked_assets(args.fast)
+        progress("build")
         build()
         phone.install(assets)
     except FileNotFoundError as exc:

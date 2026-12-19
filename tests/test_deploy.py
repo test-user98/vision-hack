@@ -1,6 +1,7 @@
 """Hermetic deployment tests. Only tiny temporary fixtures are read."""
 
 import hashlib
+import json
 from pathlib import Path
 import shlex
 import subprocess
@@ -127,6 +128,46 @@ class DeployTest(unittest.TestCase):
     def run_cli(self):
         with patch("sys.argv", ["deploy.py"]):
             deploy.main()
+
+    def test_progress_is_an_overwritten_allowlisted_snapshot(self):
+        file = self.root / ".local/deployment.json"
+        snapshots = []
+        save = deploy.progress
+
+        def capture(*args):
+            save(*args)
+            snapshots.append(json.loads(file.read_text()))
+
+        with patch.object(deploy, "progress", side_effect=capture):
+            self.run_cli()
+        self.assertEqual([r["stage"] for r in snapshots], [
+            "usb_check", "verify_assets", "build", "idle_check", "install",
+            "model_transfer", "model_transfer", "model_transfer", "launch", "launched",
+        ])
+        for row in snapshots:
+            self.assertRegex(row["utc"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$")
+            self.assertTrue(set(row) <= {"stage", "utc", "verified", "total"})
+        self.assertEqual([(r["verified"], r["total"]) for r in snapshots[5:]],
+                         [(0, 2), (1, 2), (2, 2), (2, 2), (2, 2)])
+        deploy.progress("private-device-name")
+        deploy.progress("model_transfer", "private-file", 2)
+        self.assertEqual(snapshots[-1], json.loads(file.read_text()))
+        self.assertEqual([file], list(file.parent.iterdir()))
+
+    def test_failed_upload_keeps_last_verified_count_without_details(self):
+        self.device_files["no_backup/models/speech/test.onnx"] = self.speech.read_bytes()
+        self.corrupt = True
+        with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
+            deploy.Phone().install(deploy.checked_assets())
+        status = json.loads((self.root / ".local/deployment.json").read_text())
+        status.pop("utc")
+        self.assertEqual(status, {"stage": "model_transfer", "verified": 1, "total": 2})
+
+    def test_status_write_error_does_not_interrupt_deployment(self):
+        with patch.object(Path, "replace", side_effect=PermissionError("private failure")):
+            self.run_cli()
+        self.assertIn(".MainActivity", self.calls[-1][-1])
+        self.assertFalse(list((self.root / ".local").iterdir()))
 
     def test_install_and_rerun_preserves_unchanged_models(self):
         self.run_cli()
