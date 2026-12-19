@@ -1,20 +1,20 @@
 # Minutes · build status
 
 **Milestone 4 of 5 · Build and phone verification**  
-Updated 19 December 2026, 16:27 IST. The installed fbf9e9d build passed 47 phone checks. The next build passed 186 JVM tests and 114 host tests. It recovers split tasks without rewriting the transcript. Keep the current app data.
+Updated 19 December 2026, 16:40 IST. The S25 is running 40e85ec. The [interactive demo](https://minutes-visionhack.vercel.app/) and [PDF](https://minutes-visionhack.vercel.app/Minutes-Demo.pdf) use fictional examples. The presentation opens separately from the offline app.
 
 **Show this first** · After Stop, open **Notes & tasks**. Read Summary, then use **To-dos** for the owners and deadlines. Tap a timestamp to hear the recording. A missing highlight can fall back to the decisions and tasks shown below it. On normal reopen an actionless meeting is checked for explicit tasks without re-running speech recognition. Human rejections and disputed words are respected.
 
 **Check an interruption** · In Transcript, **Voices overlap · listen** marks gaps without recognised speech. Play the clip and use Add action if needed. Two labels describe the voices active in the interval. The microphone still captures one mixed track. The recorder cannot promise two complete transcripts of simultaneous voices.
 
-**Next phone check** · Run 50 phone checks plus both fixed two-speaker tests. Listen to the sources for incomplete tasks in To-dos. If no outcome qualifies for Summary, look for Highlights to check. Test a fresh, unplugged, bilingual three-person meeting before claiming readiness. The offline app never sends email or backs up recordings.
+**Next phone check** · Listen to the sources for incomplete tasks in To-dos. If no outcome qualifies for Summary, look for Highlights to check. Test a fresh, unplugged, bilingual three-person meeting before claiming readiness. The offline app never sends email or backs up recordings.
 
 | Milestone | Result |
 | --- | --- |
 | Capture and recovery | Native microphone recording with private PCM and retry from retained audio |
 | AI and interface | Live speech, post-stop speakers, English notes and actions, source playback, corrections and calendar suggestions implemented |
-| Verification | The preceding version passed 171 Gradle JVM tests, 113 host tests and 47 phone checks. The accelerated storage test preserved all 57.6 MB after a simulated partial write. |
-| Android build | Installed the fbf9e9d app code with all seven model files verified. The APK requests microphone and calendar access and has no Internet permission |
+| Verification | 186 Gradle JVM tests, 114 host tests and 50 phone checks passed. Both two-speaker text examples recovered two tasks. The incomplete task needs review. |
+| Android build | Installed the 40e85ec app code with all seven model files verified. The APK requests microphone and calendar access and has no Internet permission |
 | S25 rehearsal | Paced five-minute playback finished in 23.78 s after audio ended. The only summary point needs review. This timing predates the new build. The earlier synthetic notes test took 8.223 seconds and recovered three tasks with the correct final deadlines and a genuinely open owner. A test event appeared on the phone after calendar sync. |
 
 ## Quality and review

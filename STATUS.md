@@ -6,11 +6,15 @@ Continue the Vision Hack build in the vision-hack checkout, branch main. Read th
 
 ## Running now
 
+19 December 2026, 16:40 IST. The S25 installed 40e85ec. All seven model files verified, 50 device checks, 186 Gradle JVM tests and 114 host tests passed, and [CI](https://github.com/test-user98/vision-hack/actions/runs/50479030062) succeeded. Two fixed transcripts produced two tasks apiece. The incomplete submission needed review. The README links to an illustrative HTML walkthrough and a six-page PDF. Both opened in the browser. The public PDF matched the original. GitLab write authentication needs verification.
+
+## Previous device results
+
 19 December 2026, 16:27 IST. Installed build fbf9e9d passed [CI](https://github.com/test-user98/vision-hack/actions/runs/50477561759), 47 S25 checks and both fixed-text controls. The two-speaker control produced two grounded tasks and a recap from those outcomes in 11.943 s. The three-speaker control produced a point, a decision and three tasks in 7.935 s. A one-minute English audio replay had 100 errors over 226 words. Of 74 deletions, 56 were during overlap. These figures do not establish live accuracy.
 
-The next build reads short same-speaker continuations together when recovering commitments. It keeps the original caption IDs and times. Speaker changes, overlap markers and gaps over 1.2 seconds block joins. An incomplete action needs review. A missing or failed model can still surface review-only actions. If no supported notes remain, Highlights to check offers relevant source clips when available.
+Build 40e85ec reads short same-speaker continuations together when recovering commitments. It keeps the original caption IDs and times. Speaker changes, overlap markers and gaps over 1.2 seconds block joins. An incomplete action needs review. A missing or failed model can still surface review-only actions. If no supported notes remain, Highlights to check offers relevant source clips when available.
 
-186 JVM and 114 Python tests passed, with Android tests compiled. The release check requires 50 device checks and both installed-model two-speaker examples. Open an actionless completed meeting normally to check safe recovery without running recognition again. Prior rejections and disputed source words prevent automatic backfill. A fresh unplugged microphone session remains the acceptance test. The offline app has no mail or outbound data transfer.
+Open an actionless completed meeting normally to check safe recovery without running recognition again. Prior rejections and disputed source words prevent automatic backfill. A fresh unplugged microphone session remains the acceptance test. The offline app has no mail or outbound data transfer.
 
 ## S25 verified baseline
 

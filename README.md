@@ -1,6 +1,10 @@
 # Minutes
 
-Android meeting notes for an in-person conversation. Start manually or select an event from the phone's calendar. The microphone, transcript, speaker matching, notes and audio evidence stay on the device. The first target is a five-minute, three-person conversation on a Galaxy S25.
+**[Try the interactive demo](https://minutes-visionhack.vercel.app/)** · **[View the six-slide PDF](https://minutes-visionhack.vercel.app/Minutes-Demo.pdf)**
+
+Minutes turns an in-person meeting into a speaker-labelled transcript, a summary and dated tasks, all on an Android phone in airplane mode. Tap a timestamp to hear the original agreement.
+
+In the demo, change the deadline from 6 PM to 7 PM, then tap **Submit the project** to see both source lines. The examples are fictional. Your recordings stay on your phone.
 
 ## From a Mac to a phone
 
