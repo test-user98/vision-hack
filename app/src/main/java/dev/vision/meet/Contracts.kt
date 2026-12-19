@@ -25,15 +25,28 @@ enum class SpeechHint(val code: String) {
     }
 }
 
-/** A run is immutable once capture starts. Older profile keys imply automatic language. */
-internal data class RunProfile(val preset: String, val hint: SpeechHint) {
-    val key get() = if (hint == SpeechHint.MIXED) preset else "$preset/${hint.code}"
+/** A confirmed count belongs to one retry. Earlier keys always use automatic speaker detection. */
+internal data class RunProfile(val preset: String, val hint: SpeechHint, val speakerCount: Int? = null) {
+    init { require(speakerCount == null || speakerCount in speakerCounts) }
+
+    val key get() = buildString {
+        append(preset)
+        if (hint != SpeechHint.MIXED) append("/${hint.code}")
+        if (speakerCount != null) append("/speakers=$speakerCount")
+    }
 
     companion object {
-        fun parse(key: String) = RunProfile(
-            key.substringBefore('/').takeIf { it in setOf("balanced", "fast", "cpu") } ?: "balanced",
-            SpeechHint.parse(key.substringAfter('/', "")),
-        )
+        val speakerCounts = 2..6
+
+        fun parse(key: String): RunProfile {
+            val base = RunProfile(
+                key.substringBefore('/').takeIf { it in setOf("balanced", "fast", "cpu") } ?: "balanced",
+                SpeechHint.parse(key.substringAfter('/', "").substringBefore('/')),
+            )
+            // Only a canonical, explicit suffix may force a cluster count in the native engine.
+            val count = speakerCounts.firstOrNull { key == "${base.key}/speakers=$it" }
+            return base.copy(speakerCount = count)
+        }
     }
 }
 
@@ -102,7 +115,7 @@ interface Actions {
     fun open(id: String)
     fun home()
     fun calendar()
-    fun retry()
+    fun retry(speakerCount: Int? = null)
     fun play(turnId: Long)
     fun playAll()
     fun rename(speaker: String, name: String)

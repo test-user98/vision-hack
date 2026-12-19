@@ -14,7 +14,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.roundToLong
 
-class SherpaSpeakers(root: File) : SpeakerEngine {
+class SherpaSpeakers(root: File, private val speakerCount: Int? = null) : SpeakerEngine {
     private val segmentation = File(root, "speech/segmentation.int8.onnx")
     private val embedding = File(root, "speech/titanet.onnx")
 
@@ -25,14 +25,15 @@ class SherpaSpeakers(root: File) : SpeakerEngine {
         check(available()) { "Speaker model files missing or incomplete" }
         val config = OfflineSpeakerDiarizationConfig(
             segmentation = OfflineSpeakerSegmentationModelConfig(
-                // Ten-second windows, a four-second stride. Estimate speaker count from audio.
+                // Ten-second windows with a four-second stride.
                 pyannote = OfflineSpeakerSegmentationPyannoteModelConfig(
                     model = segmentation.path, windowShiftRatio = 0.4f,
                 ),
                 numThreads = 2,
             ),
             embedding = SpeakerEmbeddingExtractorConfig(model = embedding.path, numThreads = 2),
-            clustering = FastClusteringConfig(numClusters = -1, threshold = 0.5f),
+            // Positive values request an exact count and bypass the automatic threshold.
+            clustering = FastClusteringConfig(numClusters = speakerCount ?: -1, threshold = 0.71f),
             minDurationOn = 0.2f, minDurationOff = 0.2f,
         )
         val engine = OfflineSpeakerDiarization(config = config)

@@ -160,10 +160,10 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
             "Delete this meeting?", "The recording, transcript and notes will be removed from this phone. This cannot be undone.",
             "Delete", destructive = true, close = { dialog = null },
         ) { dialog = null; actions.delete() }
-        MenuAction.RETRY -> ConfirmAction(
-            "Regenerate notes?", "Processing the saved audio again may replace edits and speaker names. The recording stays intact.",
-            "Regenerate", destructive = false, close = { dialog = null },
-        ) { dialog = null; actions.retry() }
+        MenuAction.RETRY -> ConfirmRetry(close = { dialog = null }) { count ->
+            dialog = null
+            actions.retry(count)
+        }
         MenuAction.DIAGNOSTICS -> Diagnostics(meeting, state.diagnostics) { dialog = null }
         null -> Unit
     }

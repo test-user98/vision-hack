@@ -102,11 +102,33 @@ class MinutesAppTest {
         compose.onNodeWithText("Recording interrupted").assertIsDisplayed()
         compose.onNodeWithContentDescription("Play full recording").performClick()
         compose.onNodeWithText("Try again").performClick()
+        compose.onNodeWithText("Auto").assertIsSelected()
         compose.runOnIdle { assertEquals(0, actions.retries) }
         compose.onNodeWithText("Regenerate").performClick()
         compose.runOnIdle {
             assertEquals(0L, actions.played)
             assertEquals(1, actions.retries)
+            assertNull(actions.retrySpeakers)
+        }
+    }
+
+    @Test fun speakerCountNeedsConfirmationAndResetsWhenCancelled() {
+        show()
+        fun openRetry() {
+            compose.onNodeWithContentDescription("Meeting options").performClick()
+            compose.onNodeWithText("Regenerate notes").performClick()
+        }
+        openRetry()
+        compose.onNodeWithText("6").performScrollTo().performClick()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.runOnIdle { assertEquals(0, actions.retries) }
+        openRetry()
+        compose.onNodeWithText("Auto").assertIsSelected()
+        compose.onNodeWithText("3").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("Regenerate").performClick()
+        compose.runOnIdle {
+            assertEquals(1, actions.retries)
+            assertEquals(3, actions.retrySpeakers)
         }
     }
 
@@ -121,6 +143,7 @@ class MinutesAppTest {
 private class UiActions : Actions {
     var starts = 0
     var retries = 0
+    var retrySpeakers: Int? = null
     var selectedProfile = ""
     var chosenHint: SpeechHint? = null
     var played = -1L
@@ -129,7 +152,7 @@ private class UiActions : Actions {
     var rejected: Fact? = null
 
     override fun record(title: String?) { starts++ }
-    override fun retry() { retries++ }
+    override fun retry(speakerCount: Int?) { retries++; retrySpeakers = speakerCount }
     override fun profile(value: String) { selectedProfile = value }
     override fun hint(value: SpeechHint) { chosenHint = value }
     override fun play(turnId: Long) { played = turnId }

@@ -28,7 +28,7 @@ internal class Controller(private val context: Context, internal val store: Meet
     private val mutable = MutableStateFlow(Screen(busy = true))
     val state = mutable.asStateFlow()
     private val screen get() = state.value
-    private val selectedRun get() = RunProfile(screen.profile, screen.speechHint).key
+    private val selectedRun get() = RunProfile(screen.profile, screen.speechHint)
     private val player: Player = PcmPlayer { message -> scope.launch { notice(message) } }
     private var playVersion = 0L
     private var calendarJob: Job? = null
@@ -119,7 +119,7 @@ internal class Controller(private val context: Context, internal val store: Meet
         val now = System.currentTimeMillis()
         val name = title?.trim()?.take(160)?.takeIf(String::isNotEmpty)
             ?: SimpleDateFormat("'Meeting' · d MMM, h:mm a", Locale.ENGLISH).format(Date(now))
-        val meeting = Meeting(UUID.randomUUID().toString(), name, now, profile = selectedRun)
+        val meeting = Meeting(UUID.randomUUID().toString(), name, now, profile = selectedRun.key)
         change { it.copy(current = Detail(meeting, emptyList(), emptyList()), busy = true,
             status = null, diagnostics = emptyList(), partial = "", level = 0f) }
         try {
@@ -177,10 +177,11 @@ internal class Controller(private val context: Context, internal val store: Meet
         calendar()
     }
 
-    override fun retry() = command {
+    override fun retry(speakerCount: Int?) = command {
         val current = screen.current ?: return@command
+        val run = selectedRun.copy(speakerCount = speakerCount)
         stopPlayback()
-        val selected = current.meeting.copy(profile = selectedRun, stage = Stage.PROCESSING,
+        val selected = current.meeting.copy(profile = run.key, stage = Stage.PROCESSING,
             message = "Reading the saved audio…")
         change { it.copy(current = current.copy(meeting = selected)) }
         MeetingRun(context, this).process(selected, previous = current)

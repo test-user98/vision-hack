@@ -2,6 +2,7 @@ package dev.vision.meet.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -130,6 +131,33 @@ internal fun ConfirmAction(
 }
 
 @Composable
+internal fun ConfirmRetry(close: () -> Unit, execute: (Int?) -> Unit) {
+    var count by remember { mutableStateOf<Int?>(null) }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("Regenerate notes?", style = Subheading) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("A successful retry may replace edits and speaker names. The recording stays intact.", style = Body)
+                Text("How many people spoke?", style = Subheading)
+                Text("Choose the exact number for this retry. If unsure, keep Auto.", style = Small)
+                FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    (listOf<Int?>(null) + RunProfile.speakerCounts).forEach { option ->
+                        FilterChip(
+                            selected = count == option,
+                            onClick = { count = option },
+                            label = { Text(option?.toString() ?: "Auto") },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { execute(count) }) { Text("Regenerate") } },
+        dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
+    )
+}
+
+@Composable
 internal fun Diagnostics(meeting: Meeting, events: List<String>, close: () -> Unit) {
     AlertDialog(
         onDismissRequest = close,
@@ -139,6 +167,7 @@ internal fun Diagnostics(meeting: Meeting, events: List<String>, close: () -> Un
                 val run = RunProfile.parse(meeting.profile)
                 Text("Profile · " + run.preset, style = Small)
                 Text("Speech hint · " + run.hint.label, style = Small)
+                Text("Speaker count setting · " + (run.speakerCount?.toString() ?: "Auto"), style = Small)
                 Text("Status · " + meeting.stage.name.lowercase(), style = Small)
                 HorizontalDivider()
                 if (events.isEmpty()) Text("No diagnostic events available.", style = Small)

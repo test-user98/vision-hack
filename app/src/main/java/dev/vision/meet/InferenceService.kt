@@ -56,7 +56,8 @@ internal class Models(
             val root = File(context.noBackupFilesDir, "models")
             val run = RunProfile.parse(profile)
             return Models(
-                SherpaSpeech(root, fast = run.preset == "fast", hint = run.hint), SherpaSpeakers(root),
+                SherpaSpeech(root, fast = run.preset == "fast", hint = run.hint),
+                SherpaSpeakers(root, speakerCount = run.speakerCount),
                 LocalNotes(context, root, preferGpu = run.preset != "cpu", onEvent = log)
             )
         }
