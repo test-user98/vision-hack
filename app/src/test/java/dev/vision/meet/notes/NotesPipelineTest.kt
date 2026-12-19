@@ -17,6 +17,85 @@ class NotesPipelineTest {
     private fun extract(vararg turns: Turn, answer: String) =
         NotesPipeline().extract(turns.toList(), 0L) { answer }
 
+    @Test fun spokenAndRomanisedWeekdaysBecomeEnglishWithoutInventingAnOwner() {
+        for ((day, aliases) in mapOf(
+            "Monday" to listOf("मंडे", "somvaar"),
+            "Tuesday" to listOf("ट्यूज़डे", "mangalwar"),
+            "Wednesday" to listOf("वेडनेसडे", "budhvar"),
+            "Thursday" to listOf("थर्सडे", "guruwar"),
+            "Friday" to listOf("फ्राइडे", "फ़्राइडे", "shukrawar"),
+            "Saturday" to listOf("सैटरडे", "shanivar"),
+            "Sunday" to listOf("संडे", "raviwaar"),
+        )) for (alias in aliases) {
+            val source = listOf(turn(1, "Someone should send the report by $alias."))
+            for (due in listOf(alias, day)) {
+                val result = Grounding.validate(1, FactType.ACTION, "Send report", source, null, due, null, null)!!
+                assertEquals(day, result.due)
+                assertNull(result.owner)
+                assertFalse(result.review)
+            }
+        }
+    }
+
+    @Test fun briefHindiCorrectionMustBeTheSameUninterruptedVoice() {
+        val original = turn(5, "मैं report फ्राइडे तक भेज दूँगा।")
+        val answer = """[{"type":"action","text":"Send report","owner":"A","due":"Friday","evidence":[1]}]"""
+        for (reply in listOf("नहीं, मंडे।", "nahi Monday", "nahin somvar ko")) {
+            val revised = extract(original, turn(6, reply), answer = answer).single()
+            assertEquals("Monday", revised.due)
+            assertEquals(listOf(5L, 6L), revised.evidence)
+            assertEquals("Speaker A", revised.owner)
+        }
+        for (reply in listOf(turn(6, "नहीं, मंडे।", "B"), turn(6, "nahi Monday", overlap = true),
+            turn(6, "नहीं, मंडे?"), turn(6, "nahi Monday is the budget meeting"))) {
+            assertEquals("Friday", extract(original, reply, answer = answer).single().due)
+        }
+    }
+
+    @Test fun uncertainDatesAndNamesRequireReviewAndNextWeekIsPreserved() {
+        fun draft(spoken: String, due: String) = Grounding.validate(
+            1, FactType.ACTION, "Send report", listOf(turn(1, "Someone should send the report $spoken.")),
+            "Prashant", due, null, null,
+        )!!
+        for ((spoken, due) in listOf("कल" to "कल", "kal" to "tomorrow", "Somwari" to "Monday",
+            "फ्राइडे नहीं, मंडे" to "Friday", "मंडे" to "Friday", "next week मंडे" to "Monday")) {
+            val result = draft(spoken, due)
+            assertNull(result.owner)
+            assertNull(result.due)
+            assertTrue(result.review)
+        }
+        assertEquals("Monday", draft("फ्राइडे नहीं, मंडे", "Monday").due)
+        assertEquals("next week Friday", draft("अगले हफ्ते फ्राइडे", "next week Friday").due)
+    }
+
+    @Test fun negativeDaysAndDroppedModifiersRequireReviewEvenWhenOwnerIsOpen() {
+        fun draft(spoken: String, due: String) = Grounding.validate(
+            1, FactType.ACTION, "Send report", listOf(turn(1, "Someone should send the report $spoken.")),
+            null, due, null, null,
+        )!!
+        for (phrase in listOf("agle somvar", "अगले सोमवार", "नेक्स्ट मंडे")) {
+            assertNull(draft(phrase, "Monday").due)
+            assertTrue(draft(phrase, "Monday").review)
+            assertEquals("next Monday", draft(phrase, "next Monday").due)
+        }
+        for (phrase in listOf("on Monday, not Friday", "मंडे, फ्राइडे नहीं")) {
+            val result = draft(phrase, "Friday")
+            assertNull(result.due)
+            assertTrue(result.review)
+        }
+        assertEquals("Friday", draft("फ्राइडे तक", "फ्राइडे तक").due)
+        assertEquals("Monday", draft("somvar ko", "somvar ko").due)
+    }
+
+    @Test fun unresolvedAlternativesCannotCreateADeadline() {
+        for (options in listOf("Friday or Monday", "फ्राइडे या मंडे", "shukravar ya somvar")) {
+            val draft = Grounding.validate(1, FactType.ACTION, "Send report",
+                listOf(turn(1, "Someone should send the report $options.")), null, "Monday", null, null)!!
+            assertNull(draft.due)
+            assertTrue(draft.review)
+        }
+    }
+
     @Test fun extractsHinglishAndRemapsEvidenceToPermanentIds() {
         val facts = extract(
             turn(41, "मैं proposal Monday तक भेज दूँगा।", "B"),

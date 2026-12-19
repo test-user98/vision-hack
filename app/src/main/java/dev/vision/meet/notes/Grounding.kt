@@ -40,15 +40,26 @@ internal object Grounding {
         "the", "and", "for", "they", "are", "she", "will", "has", "was", "with",
         "this", "that", "should", "agreed", "team", "discussed", "decision", "from",
     )
-    private val days = mapOf(
-        "monday" to "सोमवार", "tuesday" to "मंगलवार", "wednesday" to "बुधवार",
-        "thursday" to "गुरुवार", "friday" to "शुक्रवार", "saturday" to "शनिवार", "sunday" to "रविवार",
-    )
+    // Resolve whole tokens only. A name like Somwari or a longer compound is not a date.
+    private val dayAliases = buildMap {
+        for ((day, spellings) in mapOf(
+            "monday" to "सोमवार मंडे मन्डे मनडे somvar somvaar somwar somwaar",
+            "tuesday" to "मंगलवार ट्यूसडे ट्यूजडे ट्यूस्डे ट्यूज़डे ट्युसडे mangalvar mangalvaar mangalwar mangalwaar",
+            "wednesday" to "बुधवार वेडनेसडे वेडनसडे वेन्सडे वेनसडे वेडनस्डे budhvar budhvaar budhwar budhwaar",
+            "thursday" to "गुरुवार बृहस्पतिवार थर्सडे थर्स्डे थर्जडे guruvar guruvaar guruwar guruwaar brihaspativar brihaspatiwar",
+            "friday" to "शुक्रवार फ्राइडे फ़्राइडे फ्रायडे फ़्रायडे shukravar shukravaar shukrawar shukrawaar shukrvar shukrwar",
+            "saturday" to "शनिवार सैटरडे सॅटरडे सैटरडै shanivar shanivaar shaniwar shaniwaar",
+            "sunday" to "रविवार संडे सन्डे ravivar ravivaar raviwar raviwaar",
+        )) for (alias in spellings.split(' ')) put(alias, day)
+    }
     private val weekday = Regex("""\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b""")
+    private val competingDays = Regex(
+        """${weekday.pattern}\s+(?:or|ya|या|अथवा)\s+(?:next (?:week )?)?${weekday.pattern}""",
+    )
     // Accept only a short correction with no new subject. "Actually the budget meeting is Friday"
     // cannot change an earlier report deadline, even when it came from the same voice.
     private val revision = Regex(
-        """(?:(?:actually|correction|change it to|instead|no) (?:by |on )?(${weekday.pattern})|(${weekday.pattern}) instead)(?: instead| को)?""",
+        """(?:(?:actually|correction|change it to|instead|no|नहीं|नही|nahin?) (?:by |on )?(${weekday.pattern})|(${weekday.pattern}) instead)(?: instead| को| ko| तक| tak)?""",
     )
 
     fun withdrawn(text: String): Boolean = withdrawal.containsMatchIn(text)
@@ -127,21 +138,22 @@ internal object Grounding {
         // The generator may only cite the promise, missing a speaker's immediate correction.
         // A date change can never be taken from a bystander, a question or an overlap.
         val correction = following?.takeIf {
-            !it.overlap && it.speaker != null && it.speaker == source.last().speaker &&
+            !it.overlap && !source.last().overlap && it.speaker != null && it.speaker == source.last().speaker &&
                 it.startMs - source.last().endMs in 0L..8_000L && '?' !in it.text &&
                 revision.matches(normalise(it.text))
         }
+        val date = proposedDue?.let { normalise(it).replace(Regex(""" (?:को|तक|ko|tak)$"""), "") }
         val due = when {
-            proposedDue == null -> null
-            normalise(proposedDue) in days && correction != null &&
-                supportedDate(proposedDue, source) -> {
+            date == null -> null
+            weekday.matches(date) && correction != null && supportedDate(date, source) -> {
                 refs = (refs + correction.id).distinct()
                 weekday.find(normalise(correction.text))?.value?.replaceFirstChar { it.uppercase() }
             }
             proposedDue == old?.due && weekday.find(transcript) == null -> proposedDue
-            proposedDue.length > 60 || !supportedDate(proposedDue, source) -> { review = true; null }
-            else -> days.entries.firstOrNull { it.value == proposedDue }?.key
-                ?.replaceFirstChar { it.uppercase() } ?: proposedDue
+            date.length > 60 || !supportedDate(date, source) -> { review = true; null }
+            else -> if (weekday.containsMatchIn(date)) {
+                weekday.replace(date) { match -> match.value.replaceFirstChar { it.uppercase() } }
+            } else date
         }
         if (proposedDue == null && old?.due != null) review = true
         return Fact(id, type, text, refs, owner, due, review)
@@ -158,20 +170,28 @@ internal object Grounding {
         }
     }
 
-    private fun supportedDate(date: String, source: List<Turn>): Boolean {
-        val candidate = normalise(date)
-        if (candidate == "kal" || candidate == "कल") return false
+    private fun supportedDate(candidate: String, source: List<Turn>): Boolean {
+        if (candidate.split(' ').any { it == "kal" || it == "कल" }) return false
         val spoken = source.joinToString(" ") { normalise(it.text) }
+        // The last alternative is not an agreement. A later, independently cited choice can resolve it.
+        if (weekday.containsMatchIn(candidate) && competingDays.containsMatchIn(spoken)) return false
         val lastDay = weekday.findAll(spoken).lastOrNull()?.value
-        if (lastDay != null && weekday.containsMatchIn(candidate) && lastDay !in candidate) return false
+        val dates = weekday.findAll(candidate).map { it.value }.toList()
+        if (dates.isNotEmpty() && dates.singleOrNull() != lastDay) return false
+        if (lastDay != null && dates.isNotEmpty() &&
+            Regex("""\bnot (?:on |by )?(?:next )?$lastDay\b|\b$lastDay (?:nahi+n?|नहीं|नही)(?!\S)""")
+                .containsMatchIn(spoken)) return false
+        if (weekday.matches(candidate) && Regex("""\bnext (?:week )?$candidate\b""").containsMatchIn(spoken)) return false
         val looksLikeDate = weekday.containsMatchIn(candidate) || dateWords.containsMatchIn(candidate)
         return looksLikeDate && " $candidate " in " $spoken "
     }
 
     private fun normalise(input: String): String {
-        var normal = input.lowercase().map { c -> c.digitToIntOrNull()?.digitToChar() ?: c }.joinToString("")
-        for ((en, hi) in days) normal = normal.replace(hi, en)
+        val normal = java.text.Normalizer.normalize(input.lowercase(), java.text.Normalizer.Form.NFC)
+            .map { c -> c.digitToIntOrNull()?.digitToChar() ?: c }.joinToString("")
         return normal.replace(Regex("""(?<!\d)\.|\.(?!\d)|[,;:!?।]"""), " ")
-            .replace(Regex("""\s+"""), " ").trim()
+            .trim().split(Regex("""\s+""")).joinToString(" ") { dayAliases[it] ?: it }
+            .replace(Regex("""(?<!\S)(?:नेक्स्ट वीक|अगले हफ्ते|अगले हफ़्ते|अगले सप्ताह|agle hafte)(?!\S)"""), "next week")
+            .replace(Regex("""(?<!\S)(?:अगले|अगला|agle|agla|नेक्स्ट)(?= ${weekday.pattern})"""), "next")
     }
 }
