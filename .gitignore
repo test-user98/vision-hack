@@ -33,3 +33,5 @@ __pycache__/
 *.sqlite*
 *.zip
 *.tar.*
+gradle/wrapper/*.jar*
+*.bundle

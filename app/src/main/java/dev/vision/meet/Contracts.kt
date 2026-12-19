@@ -2,13 +2,16 @@ package dev.vision.meet
 
 import java.io.Closeable
 import java.io.File
+import kotlinx.serialization.Serializable
 
 // All audio offsets refer to the saved 16 kHz mono PCM, never to callback wall time.
+@Serializable
 data class Turn(
     val id: Long, val startMs: Long, val endMs: Long, val text: String,
     val speaker: String? = null, val overlap: Boolean = false, val wordTimesMs: List<Long> = emptyList()
 )
 enum class FactType { POINT, DECISION, ACTION }
+@Serializable
 data class Fact(
     val id: Long, val type: FactType, val text: String, val evidence: List<Long>,
     val owner: String? = null, val due: String? = null, val review: Boolean = false
@@ -57,6 +60,7 @@ interface MeetingStore {
     suspend fun get(id: String): Detail?
     suspend fun append(id: String, turn: Turn)
     suspend fun result(id: String, turns: List<Turn>, facts: List<Fact>)
+    suspend fun reject(id: String, fact: Fact)
     suspend fun correct(id: String, fact: Fact)
     suspend fun rename(id: String, speaker: String, name: String)
     suspend fun delete(id: String)
@@ -81,6 +85,7 @@ interface Actions {
     fun play(turnId: Long)
     fun playAll()
     fun rename(speaker: String, name: String)
+    fun reject(fact: Fact)
     fun correct(fact: Fact)
     fun delete()
     fun profile(value: String)
