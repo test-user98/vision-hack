@@ -112,11 +112,15 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
                         Column(Modifier.fillMaxWidth().background(Mint).padding(horizontal = 8.dp)) {
                             Text(when (rating?.vote) {
                                 TranscriptVote.UP -> "Marked accurate"
-                                TranscriptVote.DOWN -> "Marked inaccurate · You can correct the words"
+                                TranscriptVote.DOWN -> "Marked inaccurate"
                                 TranscriptVote.CORRECTED -> "Your correction · Original kept"
                                 else -> "Are these words right?"
                             }, style = Small, color = Ink)
-                            TranscriptFeedbackBar(reading, rating) { actions.rateTurn(turn.id, it) }
+                            TranscriptFeedbackBar(
+                                reading, rating, last = turn.id == detail.turns.lastOrNull()?.id,
+                                playing = play == turn.id, listen = { actions.playForEdit(turn.id) },
+                                stop = actions::stopPlayback,
+                            ) { actions.rateTurn(turn.id, it) }
                         }
                     }
                 }

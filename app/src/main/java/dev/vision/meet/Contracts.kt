@@ -130,6 +130,7 @@ interface Actions {
     fun dismissSuggestion()
     fun retry(speakerCount: Int? = null)
     fun play(turnId: Long)
+    fun playForEdit(turnId: Long)
     fun playAll()
     fun stopPlayback()
     fun rename(speaker: String, name: String)

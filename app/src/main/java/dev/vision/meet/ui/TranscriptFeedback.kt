@@ -16,7 +16,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import dev.vision.meet.TranscriptFeedback
 import dev.vision.meet.TranscriptVote
@@ -25,7 +27,8 @@ private const val MAX_CORRECTION = 2_000
 
 @Composable
 internal fun TranscriptFeedbackBar(
-    text: String, feedback: TranscriptFeedback?, onRate: (TranscriptFeedback) -> Unit,
+    text: String, feedback: TranscriptFeedback?, last: Boolean, playing: Boolean,
+    listen: () -> Unit, stop: () -> Unit, onRate: (TranscriptFeedback) -> Unit,
 ) {
     val corrected = feedback?.vote == TranscriptVote.CORRECTED || !feedback?.correction.isNullOrBlank()
     val initial = feedback?.correction?.takeIf { it.isNotBlank() } ?: text
@@ -52,21 +55,31 @@ internal fun TranscriptFeedbackBar(
                 }
             }
         }
-        TextButton(onClick = { editing = true }, modifier = Modifier.heightIn(min = 48.dp)) {
-            Text(if (corrected) "Edit correction" else "Correct")
+        if (corrected || feedback?.vote == TranscriptVote.DOWN) {
+            TextButton(onClick = { stop(); editing = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Edit transcript")
+            }
         }
     }
 
     if (!editing) return
-    var draft by remember(initial) { mutableStateOf(initial) }
-    val clean = draft.trim()
+    DisposableEffect(Unit) { onDispose { stop() } }
+    var draft by remember(initial) { mutableStateOf(TextFieldValue(initial, TextRange(initial.length))) }
+    val clean = draft.text.trim()
     val tooLong = clean.length > MAX_CORRECTION
     AlertDialog(
         onDismissRequest = { editing = false },
-        title = { Text("Correct transcript", style = Subheading) },
+        title = { Text("Edit transcript", style = Subheading) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Use a trusted offline keyboard. Edits stay on this phone. We keep the original text and audio, and flag linked notes for review without rerunning AI.", style = Small)
+                OutlinedButton(onClick = if (playing) stop else listen, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(when {
+                        playing -> "Stop playback"
+                        last -> "Play through end"
+                        else -> "Replay line"
+                    })
+                }
+                Text("Add any missing words from this speaker. Use an offline keyboard. Original text and audio stay on your phone. Linked notes are flagged for review.", style = Small)
                 OutlinedTextField(
                     value = draft, onValueChange = { draft = it },
                     label = { Text("Corrected text") },

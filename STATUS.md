@@ -6,9 +6,11 @@ Continue the Vision Hack build in the vision-hack checkout, branch main. Read th
 
 ## Running now
 
-19 December 2026, 14:29 IST. [GitHub CI 50467045729](https://github.com/test-user98/vision-hack/actions/runs/50467045729) passed for 6fe2362. The Mac built both APKs. The S25 verified all seven standard model files and passed 31/31 checks twice. The interrupted test pair was cleaned up before the second run. Minutes relaunched after all six scores and the known-answer check.
+19 December 2026, 14:38 IST. [GitHub CI 50467045729](https://github.com/test-user98/vision-hack/actions/runs/50467045729) passed for 6fe2362. The Mac built both APKs. The S25 verified all seven standard model files and passed 31/31 checks twice. The interrupted test pair was cleaned up before the second run. Minutes relaunched after all six scores and the known-answer check.
 
 Auto with Distant voices produced 44.6% pooled WER versus 53.3% previously. English improved from 55.2% to 45.7%. Hinglish remained at 33.8%. See [evaluation](tools/evaluation.md) and the private .local/S25-results.md. Keep model promotion under human control.
+
+Thumbs up completes a review. Thumbs down reveals **Edit transcript**. The last line has **Play through end** to check for missing words in the saved audio. This is an explicit editor action. Normal evidence playback stays bounded. The original transcript and recording remain intact.
 
 ## Queued
 
@@ -18,11 +20,11 @@ Auto with Distant voices produced 44.6% pooled WER versus 53.3% previously. Engl
 
 ## Evidence
 
-92 host tests and 102 JVM tests passed for the new tooling and retry timeout. Android instrumentation compiled against cached classes. Rebuild before using the new protocol. The earlier paced replay took 23.781 s after audio ended and gave a 1.049 s stable callback p95. It produced one point for review. No new profile timing or microphone results are implied. The endurance simulation tested PCM writing only.
+92 host tests and 104 JVM tests passed for the tooling, retry timeout and transcript editing. The six fixed inputs passed preflight. Android instrumentation compiled against cached classes. Rebuild before using the new protocol. The earlier paced replay took 23.781 s after audio ended and gave a 1.049 s stable callback p95. It produced one point for review. No new profile timing or microphone results are implied. The endurance simulation tested PCM writing only.
 
 ## Blockers
 
-The shell denies the ADB socket, external network downloads and writes to the original Git metadata. The connected GitHub integration has read-only access. The Mac terminal has completed the initial installation.
+The shell denies the ADB socket, external network downloads and writes to the original Git metadata. The connected GitHub integration has read-only access. The Mac terminal has completed the initial installation. Use the local-only import option for the phone update. GitLab setup is deferred by request. Cloud access stays outside the app.
 
 ## Standing rules
 

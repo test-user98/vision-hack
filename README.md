@@ -30,7 +30,7 @@ In Auto, common English words and phrases written phonetically in Devanagari can
 
 Home may offer one short excerpt from the newest meeting. Overlapping voices, an uncertain note or an unidentified speaker can trigger it. Choose **Review clip** or **Skip**. Opening the prompt does not start playback. Skip dismisses this excerpt. You can always return to the transcript manually.
 
-On **Transcript**, tap a time to listen, then give a thumbs up or down or choose **Correct**. A correction appears alongside the original in storage. A downvote or correction flags linked, unconfirmed notes for review. Check their wording against the audio. Ratings and corrections can follow the same evidence on a retry. Feedback stays with that meeting and never trains a model automatically. Use an offline keyboard for private edits.
+On **Transcript**, tap a time to listen. Thumbs up marks the line accurate. For missing or incorrect words, tap thumbs down and **Edit transcript**. Use **Replay line** or **Play through end** on the last line to hear words beyond the recognised text. Add the words and tap **Save correction**. A correction appears alongside the original in storage. A downvote or correction flags linked, unconfirmed notes for review. Check their wording against the audio. Ratings and corrections can follow the same evidence on a retry. Feedback stays with that meeting and never trains a model automatically. Use an offline keyboard for private edits.
 
 ## Optional speech comparison
 

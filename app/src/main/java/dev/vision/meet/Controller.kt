@@ -224,7 +224,10 @@ internal class Controller(private val context: Context, internal val store: Meet
     }
 
     override fun playAll() = play(0L)
-    override fun play(turnId: Long) {
+    override fun play(turnId: Long) = startPlayback(turnId, editing = false)
+    override fun playForEdit(turnId: Long) = startPlayback(turnId, editing = true)
+
+    private fun startPlayback(turnId: Long, editing: Boolean) {
         val current = screen.current ?: return
         if (screen.busy) return
         val toggleOff = screen.playingTurn == turnId
@@ -235,7 +238,7 @@ internal class Controller(private val context: Context, internal val store: Meet
         val stamp = playVersion
         change { it.copy(playingTurn = turnId) }
         player.play(context.recording(current.meeting.id),
-            ((turn?.startMs ?: 0L) - 400).coerceAtLeast(0), turn?.let { it.endMs + 450 } ?: 0L
+            ((turn?.startMs ?: 0L) - 400).coerceAtLeast(0), playbackEndMs(turn, current.turns, editing)
         ) {
             scope.launch {
                 if (stamp == playVersion) change { it.copy(playingTurn = null) }

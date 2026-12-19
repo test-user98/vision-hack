@@ -225,6 +225,7 @@ class MinutesAppTest {
         compose.runOnIdle { assertEquals(-1L, actions.played) }
         val transcript = compose.onNode(hasScrollToIndexAction())
         transcript.performScrollToNode(hasContentDescription("Transcript is accurate"))
+        compose.onNodeWithText("Edit transcript").assertDoesNotExist()
         compose.onNodeWithContentDescription("Transcript is accurate").performClick()
         fun bind(expected: TranscriptFeedback) = compose.runOnIdle {
             assertEquals(flagged.id to expected, actions.rated)
@@ -232,15 +233,28 @@ class MinutesAppTest {
         }
         bind(TranscriptFeedback(TranscriptVote.UP))
         compose.onNodeWithContentDescription("Transcript is accurate").assertIsSelected()
+        compose.onNodeWithText("Marked accurate").assertExists()
+        compose.onNodeWithText("Correct").assertDoesNotExist()
+        compose.onNodeWithText("Edit transcript").assertDoesNotExist()
         compose.onNodeWithContentDescription("Transcript is inaccurate").performClick()
         bind(TranscriptFeedback(TranscriptVote.DOWN))
         compose.onNodeWithContentDescription("Transcript is inaccurate").assertIsSelected()
-        transcript.performScrollToNode(hasText("Correct"))
-        compose.onNodeWithText("Correct").performClick()
-        compose.onNodeWithTag("transcript-correction").performScrollTo().performTextReplacement("Hi, कैसे हो?")
+        transcript.performScrollToNode(hasText("Edit transcript"))
+        compose.onNodeWithText("Edit transcript").performClick()
+        compose.onNodeWithText("Play through end").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(flagged.id, actions.playedForEdit)
+            screen.value = screen.value.copy(playingTurn = flagged.id)
+        }
+        compose.onNodeWithText("Stop playback").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertTrue(actions.playbackStops >= 2)
+            screen.value = screen.value.copy(playingTurn = null)
+        }
+        compose.onNodeWithTag("transcript-correction").performScrollTo().performTextInput(" Right.")
         compose.onNodeWithText("Save correction").performClick()
-        bind(TranscriptFeedback(TranscriptVote.CORRECTED, "Hi, कैसे हो?"))
-        compose.onNodeWithText("Hi, कैसे हो?").assertExists()
+        bind(TranscriptFeedback(TranscriptVote.CORRECTED, "Hi there, और क्या बात हो रही है? Right."))
+        compose.onNodeWithText("Hi there, और क्या बात हो रही है? Right.").assertExists()
         compose.onNodeWithContentDescription("Meeting options").performClick()
         compose.onNodeWithText("Show original text").performClick()
         compose.onNodeWithText(flagged.text).assertExists()
@@ -261,6 +275,7 @@ private class UiActions : Actions {
     var selectedProfile = ""
     var chosenHint: SpeechHint? = null
     var played = -1L
+    var playedForEdit = -1L
     var playbackStops = 0
     var renamed: Pair<String, String>? = null
     var corrected: Fact? = null
@@ -271,6 +286,7 @@ private class UiActions : Actions {
     override fun profile(value: String) { selectedProfile = value }
     override fun hint(value: SpeechHint) { chosenHint = value }
     override fun play(turnId: Long) { played = turnId }
+    override fun playForEdit(turnId: Long) { playedForEdit = turnId }
     override fun stopPlayback() { playbackStops++ }
     override fun playAll() { played = 0L }
     override fun rename(speaker: String, name: String) { renamed = speaker to name }
