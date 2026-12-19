@@ -133,7 +133,7 @@ internal class MeetingRun(private val context: Context, private val hub: Control
                 )
                 edit(id) { it.copy(meeting = closing) }
                 // A bounded wait protects the operator if a native worker disconnects or hangs.
-                val budget = if (!live || duration > 360_000) 300_000L else 58_000L
+                val budget = processingBudgetMs(live, duration)
                 if (withTimeoutOrNull(budget) { incoming.await(); true } == null) {
                     incoming.cancel()
                     warnings += "Processing took too long. Retry from the saved audio."

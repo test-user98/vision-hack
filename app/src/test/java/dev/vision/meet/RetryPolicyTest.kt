@@ -1,5 +1,6 @@
 package dev.vision.meet
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -10,6 +11,16 @@ class RetryPolicyTest {
         listOf(Turn(1, 100, 800, "Proposal", "A"), Turn(2, 950, 1800, "I will", "B")),
         listOf(Fact(1, FactType.ACTION, "Send proposal", listOf(1, 2), "Speaker B"))
     )
+
+    @Test fun retriesBudgetForTheWholeAudioAndKeepLiveLimits() {
+        assertEquals(58_000L, processingBudgetMs(true, 300_000))
+        assertEquals(58_000L, processingBudgetMs(true, 360_000))
+        assertEquals(300_000L, processingBudgetMs(true, 30 * 60_000))
+        assertEquals(300_000L, processingBudgetMs(false, 60_000))
+        assertEquals(480_000L, processingBudgetMs(false, 300_000))
+        assertEquals(1_980_000L, processingBudgetMs(false, 30 * 60_000))
+        assertEquals(2_040_000L, processingBudgetMs(false, Long.MAX_VALUE))
+    }
 
     @Test fun previousTranscriptSurvivesDecoderExceptionBeforeLabels() {
         assertTrue(keepExistingResult(old.copy(facts = emptyList()), true, emptyList(), emptyList(), true))

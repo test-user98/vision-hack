@@ -12,3 +12,11 @@ internal fun keepExistingResult(
     if (previous.facts.any { !it.review } && facts.any { it.review }) return true
     return previous.turns.any { it.speaker != null } && labelled.none { it.speaker != null }
 }
+
+// Live ASR has already consumed most of the audio. A retry reads the entire file after Stop.
+// Use the same real-time-plus-three-minutes ceiling as the replay harness for long recordings.
+internal fun processingBudgetMs(live: Boolean, durationMs: Long): Long = when {
+    live && durationMs <= 360_000L -> 58_000L
+    live -> 300_000L
+    else -> maxOf(300_000L, durationMs.coerceIn(0L, 31 * 60_000L) + 180_000L)
+}
