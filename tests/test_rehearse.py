@@ -37,6 +37,15 @@ class RehearseTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        installed = self.root / "app-debug.apk"
+        installed.write_bytes(b"synthetic application")
+        for module, name, value in (
+            (deploy, "APK", installed),
+            (rehearse, "KIT_APK", self.root / "app-debug-androidTest.apk"),
+        ):
+            patcher = patch.object(module, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.file = self.root / "private-fixture.wav"
         self.samples = b"\x0a\x00\x0d\xff" * 80
         self.wav(self.file, self.samples)
@@ -48,6 +57,7 @@ class RehearseTest(unittest.TestCase):
         self.serial = ["-d"]
         self.paced = False
         self.problem = None
+        self.probes = 0
         self.device = None
 
     def wav(self, path, samples, rate=16_000):
@@ -58,7 +68,7 @@ class RehearseTest(unittest.TestCase):
     def fake(self, args, **kwargs):
         self.commands.append(args)
         if args[0] == str(deploy.AAPT):
-            self.assertEqual(args[1:], ["dump", "permissions", str(rehearse.TEST_APK)])
+            self.assertEqual(args[1:], ["dump", "permissions", str(getattr(self, "package", rehearse.TEST_APK))])
             return subprocess.CompletedProcess(args, 0, self.manifest.encode())
         prefix = [str(deploy.ADB), *self.serial]
         self.assertEqual(args[:len(prefix)], prefix)
@@ -69,9 +79,15 @@ class RehearseTest(unittest.TestCase):
             out = "arm64-v8a"
         elif cmd == ["shell", "getprop", "ro.build.version.sdk"]:
             out = "36"
+        elif cmd[:2] == ["shell", "-T"] and "pm path " in cmd[2]:
+            self.assertIn("pm path dev.vision.meet", cmd[2])
+            self.assertIn(deploy.speech_models.digest(deploy.APK), cmd[2])
+            self.probes += 1
+            mismatch = self.problem == "wrong APK" or (self.problem == "swap" and self.probes >= 2)
+            out = "mismatch" if mismatch else "match"
         elif cmd == ["shell", "-T", deploy.SERVICE_CHECK]:
             out = self.states.pop(0) if len(self.states) > 1 else self.states[0]
-        elif cmd == ["install", "-r", "-t", str(rehearse.TEST_APK)]:
+        elif cmd == ["install", "-r", "-t", str(getattr(self, "package", rehearse.TEST_APK))]:
             out = "Success"
         else:
             self.assertEqual(cmd[:2], ["shell", "-T"])
@@ -181,6 +197,26 @@ class RehearseTest(unittest.TestCase):
                 self.assertFalse(any("install" in c for c in self.commands))
             self.assertFalse(any("am instrument" in c[-1] for c in self.commands))
         self.assertEqual(len(self.deleted), 1)
+
+    def test_device_kit_uses_its_matching_instrumentation_package(self):
+        self.package = rehearse.KIT_APK
+        records = self.run_cli("--kit")
+        self.assertEqual(records[0]["ok"], 1)
+        self.assertEqual(len(self.uploads), 1)
+
+    def test_installed_app_mismatch_stops_before_audio_and_instrumentation(self):
+        self.problem = "wrong APK"
+        for args in [(), ("--kit",)]:
+            self.package = rehearse.KIT_APK if args else rehearse.TEST_APK
+            self.run_cli(*args, expect=1)
+        self.assertFalse(self.uploads)
+        self.assertFalse(any("install" in c for c in self.commands))
+
+    def test_app_replaced_during_test_install_receives_no_audio(self):
+        self.problem = "swap"
+        self.run_cli(expect=1)
+        self.assertFalse(self.uploads)
+        self.assertEqual(self.probes, 2)
 
     def test_wrong_apk_or_internet_permission_blocks_installation(self):
         for manifest in ("package: dev.vision.meet", "",

@@ -29,6 +29,7 @@ else:
 
 
 TEST_APK = deploy.ROOT / "app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+KIT_APK = deploy.ROOT / ".local/device-kit/app-debug-androidTest.apk"
 TEST_PACKAGE = "dev.vision.meet.test"
 RUNNER = TEST_PACKAGE + "/androidx.test.runner.AndroidJUnitRunner"
 TEST_CLASS = "dev.vision.meet.FixtureReplayTest"
@@ -128,8 +129,8 @@ def fixtures(directory):
     return sorted(clips, key=lambda clip: clip.stats["pcm_bytes"])
 
 
-def verify_apk():
-    manifest = deploy.output([str(deploy.AAPT), "dump", "permissions", str(TEST_APK)])
+def verify_apk(path):
+    manifest = deploy.output([str(deploy.AAPT), "dump", "permissions", str(path)])
     names = []
     for line in manifest.splitlines():
         tag, _, properties = line.strip().partition(":")
@@ -139,6 +140,19 @@ def verify_apk():
                 names.append(fields[0].removeprefix("name="))
     if names != [TEST_PACKAGE] or "android.permission.INTERNET" in manifest:
         raise Refused("Expected the offline Minutes Android test APK.")
+
+
+def verify_target(phone, expected):
+    """Compare the installed program to the selected local build before staging sample audio."""
+    probe = f"""
+exec 2>/dev/null
+base=$(pm path {deploy.PACKAGE} | sed -n 's/^package://p') || exit 1
+test -f "$base" || exit 1
+actual=$(sha256sum "$base") || exit 1
+if [ "${{actual%% *}}" = "{expected}" ]; then echo match; else echo mismatch; fi
+"""
+    if phone.adb("shell", "-T", probe) != "match":
+        raise Refused("Installed Minutes does not match this build. Stopped before the next audio transfer.")
 
 
 def idle(phone):
@@ -174,7 +188,7 @@ def result(output, clip, paced):
     return metrics
 
 
-def replay(phone, clip, paced):
+def replay(phone, clip, paced, expected):
     token = str(uuid.uuid4())
     stem = "no_backup/rehearsal/" + token
     dest = stem + ".pcm"
@@ -183,6 +197,7 @@ def replay(phone, clip, paced):
             raise Refused("A WAV changed after validation.")
         pcm.seek(0)
         idle(phone)
+        verify_target(phone, expected)
         # Refuse a collision before enabling cleanup for this UUID only.
         phone.private(f"test ! -e {dest} && test ! -e {stem}.paced.pcm")
         try:
@@ -209,6 +224,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--serial", help="Explicit ADB device selector")
+    parser.add_argument("--kit", action="store_true", help="Use the matching locally signed CI test package")
     parser.add_argument("--paced", action="store_true", help="Feed audio at normal recording speed")
     parser.add_argument("--verify-only", action="store_true", help="Local WAV checks only")
     args = parser.parse_args()
@@ -218,17 +234,21 @@ def main():
             for i, clip in enumerate(clips, 1):
                 print(json.dumps({"fixture": i, **clip.stats}), flush=True)
             return 0
-        verify_apk()
+        package = KIT_APK if args.kit else TEST_APK
+        verify_apk(package)
         phone = deploy.Phone(args.serial)
         phone.check()
         idle(phone)
+        main_apk = KIT_APK.with_name("app-debug.apk") if args.kit else deploy.APK
+        expected = deploy.speech_models.digest(main_apk)
+        verify_target(phone, expected)
         phone.private("test -d .")  # run-as verifies the installed debug target
-        if "Success" not in phone.adb("install", "-r", "-t", str(TEST_APK)).splitlines():
+        if "Success" not in phone.adb("install", "-r", "-t", str(package)).splitlines():
             raise Refused("Android test APK installation failed.")
         phone.private("umask 077; mkdir -p no_backup/rehearsal")
         failed = False
         for i, clip in enumerate(clips, 1):
-            metrics = replay(phone, clip, args.paced)
+            metrics = replay(phone, clip, args.paced, expected)
             print(json.dumps({"fixture": i, **metrics}), flush=True)
             failed |= metrics["ok"] == 0 or metrics["failures"] > 0
         return int(failed)

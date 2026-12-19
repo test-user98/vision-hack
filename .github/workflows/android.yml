@@ -37,12 +37,15 @@ jobs:
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions app/build/outputs/apk/debug/app-debug.apk > permissions.txt
           grep -F 'android.permission.RECORD_AUDIO' permissions.txt
-          if grep -F 'android.permission.INTERNET' permissions.txt; then exit 1; fi
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk > test-permissions.txt
+          if grep -F 'android.permission.INTERNET' permissions.txt test-permissions.txt; then exit 1; fi
       - name: Save the debug package without private recordings or model weights
         uses: actions/upload-artifact@v4
         with:
-          name: minutes-arm64-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: minutes-device-kit
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           retention-days: 3
           if-no-files-found: error
       - name: Collect unit test reports

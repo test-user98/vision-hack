@@ -164,7 +164,7 @@ class Phone:
                 self.private(f"rm -f {temp}")
             raise
 
-    def install(self, assets):
+    def install(self, assets, apk=None):
         # Package replacement stops the running process. Never interrupt a meeting.
         progress("idle_check")
         active = self.adb("shell", "-T", SERVICE_CHECK)
@@ -173,7 +173,7 @@ class Phone:
         if active != "idle":
             raise RuntimeError("Could not confirm Minutes is idle. Check USB debugging and retry.")
         progress("install")
-        if "Success" not in self.adb("install", "-r", str(APK)):
+        if "Success" not in self.adb("install", "-r", str(APK if apk is None else apk)):
             raise RuntimeError("APK install failed. Existing app data was left in place.")
         total = len(assets)
         progress("model_transfer", 0, total)
