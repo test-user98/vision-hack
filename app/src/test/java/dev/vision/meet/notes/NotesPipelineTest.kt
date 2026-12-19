@@ -167,7 +167,9 @@ class NotesPipelineTest {
             ]"""
         }
         assertEquals("Stock 15 units", facts.single().text)
-        assertEquals(List(4) { "VALIDATION_FAILED" }, events)
+        assertEquals(4, events.count { it == "VALIDATION_FAILED" })
+        assertEquals(3, events.count { it == "CLAIM_REJECTED" })
+        assertEquals(1, events.count { it == "CITATION_INVALID" })
     }
 
     @Test fun anInvitationOrMentionDoesNotProveAnOwner() {
@@ -310,5 +312,124 @@ class NotesPipelineTest {
         }
         assertEquals(listOf(2L), facts.single().evidence)
         assertTrue("VALIDATION_FAILED" in events)
+    }
+
+    @Test fun failedLongDraftGetsOneNarrowSummaryAttemptWithStableEvidence() {
+        val events = mutableListOf<String>()
+        val turns = listOf(turn(76, "The design team discussed battery life and repair costs."))
+        var calls = 0
+        val result = NotesPipeline { events += it }.extract(turns, 0, summary = { rows ->
+            assertTrue(rows.contains("battery life"))
+            calls++
+            """[{"type":"point","text":"Battery life and repair costs","evidence":[1]}]"""
+        }) { calls++; """[{"type":"point","text":"unfinished""" }
+        assertEquals(2, calls)
+        assertEquals(listOf(76L), result.single().evidence)
+        assertFalse(result.single().review)
+        assertEquals(listOf("DRAFT_INVALID", "VALIDATION_FAILED", "SUMMARY_RETRY"), events)
+    }
+
+    @Test fun summaryRecoveryCannotAddAnActionInventNumbersOrEraseTheOriginalTask() {
+        val turns = listOf(turn(77, "I will send the invoice by Thursday."))
+        for (recovery in listOf(
+            """[{"type":"action","text":"Send invoice","evidence":[1]}]""",
+            """[{"type":"point","text":"Invoice for 40 units","evidence":[1]}]""",
+            """[{"type":"point","text":"Send invoice","evidence":[2]}]""",
+            """[{"type":"point","text":"Send invoice","evidence":[1,false]}]""",
+            "malformed",
+        )) {
+            val facts = NotesPipeline().extract(turns, 0, summary = { recovery }) {
+                """[{"type":"action","text":"Send invoice","owner":"A","due":"Thursday","evidence":[1]}]"""
+            }
+            assertEquals("Thursday", facts.single().due)
+            assertEquals("Speaker A", facts.single().owner)
+            assertEquals(listOf(77L), facts.single().evidence)
+        }
+    }
+
+    @Test fun firstPassSummarySkipsRecoveryAndFlagsTentativeStatements() {
+        val rows = listOf(turn(77, "Maybe we could print a brochure."))
+        val notes = NotesPipeline().extract(rows, 0, summary = { error("Unexpected extra call") }) {
+            """[{"type":"point","text":"Print a brochure","evidence":[1]}]"""
+        }
+        assertTrue(notes.single().review)
+    }
+
+    @Test fun withdrawnIdeasCannotBecomeSummaryPointsOnEitherPass() {
+        val draft = """[{"type":"point","text":"Offer a discount","evidence":[1]}]"""
+        for (reply in listOf("Drop that.", "We dropped the discount.")) {
+            val turns = listOf(turn(88, "Maybe we could offer a discount."), turn(89, reply))
+            val events = mutableListOf<String>()
+            assertThrows(InvalidNotes::class.java) {
+                NotesPipeline { events += it }.extract(turns, 0, summary = { draft }) { draft }
+            }
+            assertEquals(2, events.count { it == "CLAIM_REJECTED" })
+        }
+    }
+
+    @Test fun boundedSchemasAreValidJsonAndRequireCitations() {
+        for (schema in listOf(NotesPipeline.SCHEMA, NotesPipeline.SUMMARY_SCHEMA)) {
+            val parsed = kotlinx.serialization.json.Json.parseToJsonElement(schema)
+                as kotlinx.serialization.json.JsonObject
+            val item = parsed.getValue("items") as kotlinx.serialization.json.JsonObject
+            assertEquals("""["type","text","evidence"]""", item["required"].toString())
+            assertEquals("false", item["additionalProperties"].toString())
+        }
+    }
+
+    @Test fun broadCitationsCannotBorrowUnrelatedOwnersOrDates() {
+        for (other in listOf("I will send the invoice by Monday.", "Ravi will send the invoice by Monday.")) {
+            val rows = listOf(turn(1, other, "A"), turn(2, "Someone should check inventory.", "B"))
+            val open = NotesPipeline().extract(rows, 0L) {
+                """[{"type":"action","text":"Check inventory","evidence":[1,2],"owner":null}]"""
+            }.single()
+            assertNull(open.owner)
+            assertFalse(open.review)
+            val unsupported = NotesPipeline().extract(rows, 0L) {
+                """[{"type":"action","text":"Check inventory","evidence":[1,2],"owner":"Ravi","due":"Monday"}]"""
+            }.single()
+            assertNull(unsupported.owner)
+            assertNull(unsupported.due)
+            assertTrue(unsupported.review)
+        }
+    }
+
+    @Test fun negatedAgreementCannotBePromotedToApproval() {
+        for (line in listOf("We have not approved the budget.", "We didn't approve the budget.",
+                "The budget was not yet approved.", "We haven't decided on the budget.")) {
+            val result = Grounding.validate(1, FactType.DECISION, "Approve the budget", listOf(turn(1, line)),
+                null, null, null, null)
+            assertNull(result)
+        }
+        assertFalse(Grounding.validate(1, FactType.DECISION, "Decided not to launch",
+            listOf(turn(1, "We decided not to launch.")), null, null, null, null)!!.review)
+    }
+
+    @Test fun isolatedDateFromAnotherBatchCannotOverwriteACommitment() {
+        val old = dev.vision.meet.Fact(3L, FactType.ACTION, "Send report", listOf(1L), "Speaker A", "Monday")
+        val changed = Grounding.validate(3L, FactType.ACTION, old.text, listOf(turn(400, "Actually Friday.", "B")),
+            null, "Friday", old, null)!!
+        assertEquals(old.copy(review = true, evidence = listOf(1L, 400L)), changed)
+    }
+
+    @Test fun conditionalOrCompetingAssignmentsWithholdDatesAndOwners() {
+        for (statement in listOf(
+            "Ravi will send the report and Neha will review it by Friday.",
+            "I will send the report if approved by Friday.",
+        )) {
+            val action = Grounding.validate(1, FactType.ACTION, "Send the report", listOf(turn(1, statement)),
+                if ("Neha" in statement) "Neha" else "A", "Friday", null, null)!!
+            assertTrue(action.review)
+            assertNull(action.owner)
+            assertNull(action.due)
+        }
+    }
+
+    @Test fun negativeDecisionCannotTurnIntoItsOpposite() {
+        val source = listOf(turn(1, "We decided not to launch in Mumbai."))
+        for (type in listOf(FactType.POINT, FactType.DECISION)) {
+            assertNull(Grounding.validate(1, type, "Launch in Mumbai", source, null, null, null, null))
+            assertFalse(Grounding.validate(1, type, "Do not launch in Mumbai", source, null, null, null, null)!!.review)
+        }
     }
 }

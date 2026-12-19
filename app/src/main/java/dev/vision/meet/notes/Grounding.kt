@@ -14,6 +14,17 @@ internal object Grounding {
         """\b(?:cannot|can['’]t|won['’]t|will (?:not|never)|shall not|declined|refused)\b|nahi+n? (?:kar|bhej)|नहीं (?:कर|भेज|बना)""",
         RegexOption.IGNORE_CASE,
     )
+    private val deniedAgreement = Regex(
+        """\b(?:not|never|(?:did|do|has|have|had|is|are|was|were)n['’]t)\s+(?:yet\s+)?(?:approv(?:e|ed)|agree(?:d)?|confirm(?:ed)?|decid(?:e|ed)|finali[sz](?:e|ed))\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val negativeDecision = Regex(
+        """\b(?:decided|agreed|decision is)\s+(?:not to|against|to not)\b""", RegexOption.IGNORE_CASE,
+    )
+    private val negativeClaim = Regex("""\b(?:not|against|no|avoid|never)\b""", RegexOption.IGNORE_CASE)
+    private val conditional = Regex("""\b(?:if|unless|provided that|subject to|only when|agar)\b|अगर|यदि""",
+        RegexOption.IGNORE_CASE)
+    private val undertaking = Regex("""\b(?:will|shall|must|should)\b|['’]ll\b""", RegexOption.IGNORE_CASE)
     private val firstPerson = Regex(
         """\bi(?:['’]ll| will| am going to| can take| shall)\b|\bmai[n]?\b|मैं|(?:कर|भेज|बना|ले) (?:दूंगा|दूँगा|दूँगी|दूंगी|लूंगा|लूँगा)""",
         RegexOption.IGNORE_CASE,
@@ -85,6 +96,8 @@ internal object Grounding {
         following: Turn?,
     ): Fact? {
         val latest = source.last().text
+        if (type == FactType.DECISION && source.any { deniedAgreement.containsMatchIn(it.text) }) return null
+        if (source.any { negativeDecision.containsMatchIn(it.text) } && !negativeClaim.containsMatchIn(text)) return null
         if (type != FactType.POINT &&
             (withdrawn(latest) || refusal.containsMatchIn(latest) || latest.trimEnd().endsWith('?'))) return null
         if (type != FactType.POINT) {
@@ -101,27 +114,49 @@ internal object Grounding {
         val numbers = number.findAll(support).map { it.value }.toSet()
         if (number.findAll(claim).any { it.value !in numbers }) return null
         val anchors = english.findAll(claim).map { it.value }.filterNot { it in stopWords }.toSet()
-        val matched = anchors.count { word ->
-            word in support || when (word) {
-                "send" -> "भेज" in support || "bhej" in support
-                "check" -> "जाँच" in support || "जांच" in support || "चेक" in support
+        fun matchesIn(content: String) = anchors.count { word ->
+            word in content || when (word) {
+                "send" -> "भेज" in content || "bhej" in content
+                "check" -> "जाँच" in content || "जांच" in content || "चेक" in content
                 else -> false
             }
         }
+        val matched = matchesIn(support)
         val linked = matched > 0
         // Pure Hindi may have no shared English words. Keep that translation for human review.
         if (!linked && support.none { it in '\u0900'..'\u097f' }) return null
 
         var review = !linked || matched * 3 < anchors.size * 2 || source.any { it.overlap } || old?.review == true
+        if (type == FactType.POINT && source.any {
+                tentative.containsMatchIn(it.text) || refusal.containsMatchIn(it.text) ||
+                    deniedAgreement.containsMatchIn(it.text) || '?' in it.text
+            }) review = true
         if (type == FactType.DECISION && source.none { agreed.containsMatchIn(it.text) }) review = true
         if (type == FactType.ACTION && old == null &&
             source.none { firstPerson.containsMatchIn(it.text) || actionCue.containsMatchIn(it.text) }) review = true
+        val dependsOnCondition = source.any { conditional.containsMatchIn(it.text) }
+        if (dependsOnCondition) review = true
         var refs = (old?.evidence.orEmpty() + source.map { it.id }).distinct()
         if (type != FactType.ACTION) {
             return Fact(id, type, text, refs, review = review)
         }
 
-        val first = source.filter { firstPerson.containsMatchIn(it.text) && !refusal.containsMatchIn(it.text) }
+        // A date in a condition can refer to the condition itself. Two promises in
+        // one recognition turn can have different owners. Let the listener resolve both.
+        if (dependsOnCondition || source.any { undertaking.findAll(it.text).take(2).count() > 1 }) {
+            return Fact(id, type, text, refs, review = true)
+        }
+
+        // A broad model citation may contain other people's assignments. Infer an owner or
+        // a deadline only from the rows which actually describe this action.
+        val relevant = if (source.size == 1 && old == null) source else source.filter {
+            anchors.isNotEmpty() && matchesIn(normalise(it.text)) * 3 >= anchors.size * 2
+        }
+        // No voice or adjacency can be verified from an earlier batch's fact alone.
+        // Preserve its details for review unless the new rows restate the work.
+        if (relevant.isEmpty() && old != null) return old.copy(evidence = refs, review = true)
+        if (relevant.isEmpty()) review = true
+        val first = relevant.filter { firstPerson.containsMatchIn(it.text) && !refusal.containsMatchIn(it.text) }
         val speakers = first.map { it.speaker }.distinct()
         val speaker = speakers.singleOrNull()?.takeIf { first.none { t -> t.overlap } }
         val ownerId = proposedOwner?.let { singleId.matchEntire(it)?.groupValues?.get(1) }
@@ -132,25 +167,33 @@ internal object Grounding {
                 else -> { review = true; null }
             }
             proposedOwner == old?.owner -> proposedOwner
-            proposedOwner.length <= 60 && supportedName(proposedOwner, source) -> proposedOwner
+            proposedOwner.length <= 60 && supportedName(proposedOwner, relevant) -> proposedOwner
             else -> { review = true; null }
         }
         // The generator may only cite the promise, missing a speaker's immediate correction.
         // A date change can never be taken from a bystander, a question or an overlap.
-        val correction = following?.takeIf {
-            !it.overlap && !source.last().overlap && it.speaker != null && it.speaker == source.last().speaker &&
-                it.startMs - source.last().endMs in 0L..8_000L && '?' !in it.text &&
-                revision.matches(normalise(it.text))
+        fun revises(original: Turn, reply: Turn): Boolean {
+            if (reply.overlap || original.overlap || reply.speaker == null || reply.speaker != original.speaker ||
+                reply.startMs - original.endMs !in 0L..8_000L || '?' in reply.text) return false
+            val words = normalise(reply.text)
+            if (revision.matches(words)) return true
+            // A speaker may repeat the superseded day in “Monday नहीं, Tuesday”.
+            val oldDay = weekday.findAll(normalise(original.text)).lastOrNull()?.value ?: return false
+            return words.startsWith("$oldDay ") && revision.matches(words.removePrefix("$oldDay "))
         }
+        val dates = source.filterIndexed { i, t ->
+            t in relevant || (i > 0 && source[i - 1] in relevant && revises(source[i - 1], t))
+        }
+        val correction = following?.takeIf { source.last() in relevant && revises(source.last(), it) }
         val date = proposedDue?.let { normalise(it).replace(Regex(""" (?:को|तक|ko|tak)$"""), "") }
         val due = when {
             date == null -> null
-            weekday.matches(date) && correction != null && supportedDate(date, source) -> {
+            weekday.matches(date) && correction != null && supportedDate(date, dates) -> {
                 refs = (refs + correction.id).distinct()
-                weekday.find(normalise(correction.text))?.value?.replaceFirstChar { it.uppercase() }
+                weekday.findAll(normalise(correction.text)).lastOrNull()?.value?.replaceFirstChar { it.uppercase() }
             }
             proposedDue == old?.due && weekday.find(transcript) == null -> proposedDue
-            date.length > 60 || !supportedDate(date, source) -> { review = true; null }
+            date.length > 60 || !supportedDate(date, dates) -> { review = true; null }
             else -> if (weekday.containsMatchIn(date)) {
                 weekday.replace(date) { match -> match.value.replaceFirstChar { it.uppercase() } }
             } else date
@@ -160,6 +203,7 @@ internal object Grounding {
     }
 
     private fun supportedName(name: String, source: List<Turn>): Boolean {
+        if (name.lowercase() in setOf("who", "someone", "somebody", "anyone", "we", "they", "team", "you")) return false
         val assignment = Regex(
             """(?<!\p{L})${Regex.escape(name)}\s+(?:will|shall|to|agreed|is responsible|karega|karegi|करेगा|करेगी|भेजेगा|भेजेगी)\b""",
             RegexOption.IGNORE_CASE,

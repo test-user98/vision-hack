@@ -7,6 +7,7 @@ import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.LogSeverity
+import com.google.ai.edge.litertlm.ResponseFormat
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import dev.vision.meet.Fact
@@ -48,26 +49,71 @@ class LocalNotes(
                     // Use one native engine per meeting. Close it before a CPU retry.
                     return@withContext Engine(config).use { engine ->
                         engine.initialize()
-                        val settings = ConversationConfig(
-                            systemInstruction = Contents.of(NotesPipeline.INSTRUCTION),
-                            samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 0.0),
-                            thinkingConfig = ThinkingConfig(enableThinking = false),
-                            maxOutputToken = 512,
-                        )
-                        NotesPipeline(onEvent).extract(turns, startedAt) { prompt ->
+                        var constrained = true
+                        fun ask(prompt: String, summary: Boolean): String {
                             ensureActive()
-                            // A fresh conversation keeps the KV cache bounded across batches.
-                            engine.createConversation(settings).use { it.sendMessage(prompt).toString() }
+                            val instruction = if (summary) NotesPipeline.SUMMARY else NotesPipeline.INSTRUCTION
+                            val schema = if (summary) NotesPipeline.SUMMARY_SCHEMA else NotesPipeline.SCHEMA
+                            fun decode(format: ResponseFormat?): String {
+                                val settings = ConversationConfig(
+                                    systemInstruction = Contents.of(instruction),
+                                    samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 0.0),
+                                    thinkingConfig = ThinkingConfig(enableThinking = false),
+                                    enableResponseFormat = format != null,
+                                    maxOutputToken = if (summary) 144 else 512,
+                                )
+                                // Each request has a fresh KV cache. The weights are loaded only once.
+                                return engine.createConversation(settings).use {
+                                    it.sendMessage(prompt, responseFormat = format).toString()
+                                }
+                            }
+                            if (constrained) {
+                                try {
+                                    return decode(ResponseFormat.json(schema))
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (_: Exception) {
+                                    // Constraint support can vary by runtime. Keep validating on every path.
+                                    constrained = false
+                                    onEvent("FORMAT_FALLBACK")
+                                    ensureActive()
+                                }
+                            }
+                            return decode(null)
                         }
+                        val candidates = try {
+                            NotesPipeline(onEvent).extract(turns, startedAt, summary = { prompt ->
+                                try {
+                                    ask(prompt, true)
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (_: Exception) {
+                                    // Losing an optional summary must not discard checked actions.
+                                    onEvent("NATIVE_ERROR")
+                                    "[]"
+                                }
+                            }) { prompt -> ask(prompt, false) }
+                        } catch (_: InvalidNotes) {
+                            emptyList()
+                        }
+                        val facts = ExplicitCommitments.supplement(turns, candidates)
+                        if (facts.size > candidates.size) onEvent("EXPLICIT_RECOVERY")
+                        for (index in candidates.indices) {
+                            if (!candidates[index].review && facts[index].review) {
+                                onEvent("CLAIM_REVIEW")
+                                onEvent("VALIDATION_FAILED")
+                            }
+                        }
+                        facts
                     }
                 } catch (cancel: CancellationException) {
                     throw cancel
-                } catch (format: InvalidNotes) {
-                    throw format
                 } catch (_: Exception) {
                     // Native exceptions can include private prompt contents. Report only a code.
+                    onEvent("NATIVE_ERROR")
                 } catch (_: LinkageError) {
                     // Some Android GPU drivers cannot load the optional OpenCL library.
+                    onEvent("NATIVE_ERROR")
                 }
                 ensureActive()
                 if (backend is Backend.GPU) onEvent("GPU_FALLBACK")
