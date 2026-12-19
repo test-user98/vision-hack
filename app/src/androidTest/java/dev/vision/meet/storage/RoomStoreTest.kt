@@ -1,0 +1,228 @@
+package dev.vision.meet.storage
+
+import android.database.sqlite.SQLiteDatabase
+import androidx.room.Room
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import dev.vision.meet.Fact
+import dev.vision.meet.FactType
+import dev.vision.meet.Meeting
+import dev.vision.meet.Stage
+import dev.vision.meet.Turn
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.UUID
+
+@RunWith(AndroidJUnit4::class)
+class RoomStoreTest {
+    private lateinit var db: MinutesDatabase
+    private lateinit var store: RoomStore
+    private val meeting = Meeting("first", "Store opening", 101L)
+    private val turns = listOf(
+        Turn(1, 0, 900, "I'll send it Monday", "A", wordTimesMs = listOf(0, 240, 630)),
+        Turn(2, 850, 1_420, "Tuesday को", "A", overlap = true)
+    )
+    private val action = Fact(7, FactType.ACTION, "Send proposal", listOf(2, 1), "Speaker A", review = true)
+
+    @Before
+    fun setUp() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        db = Room.inMemoryDatabaseBuilder(context, MinutesDatabase::class.java).build()
+        store = RoomStore(db)
+    }
+
+    @After fun close() = store.close()
+
+    @Test fun checkpointsKeepChildrenAndLateCallbacksCannotUndoResults() = runBlocking {
+        store.save(meeting)
+        store.append(meeting.id, turns[0])
+        store.append(meeting.id, turns[0].copy(text = "late callback"))
+        store.save(meeting.copy(durationMs = 900))
+        assertEquals(listOf(turns[0]), store.get(meeting.id)!!.turns)
+
+        store.result(meeting.id, turns.reversed(), listOf(action))
+        store.save(meeting.copy(stage = Stage.READY, durationMs = 1_420))
+        store.append(meeting.id, turns[0].copy(id = 3))
+        val detail = store.get(meeting.id)!!
+        assertEquals(turns, detail.turns)
+        assertEquals(action, detail.facts.single())
+        assertEquals(1_420L, detail.meeting.durationMs)
+    }
+
+    @Test fun invalidCitationsAndFailedReplacementPreservePreviousResult() = runBlocking {
+        store.save(meeting)
+        store.result(meeting.id, turns, listOf(action))
+        val previous = store.get(meeting.id)
+        for (invalid in listOf(emptyList(), listOf(41L))) {
+            val failure = runCatching {
+                store.result(meeting.id, turns, listOf(action.copy(evidence = invalid)))
+            }
+            assertTrue(failure.isFailure)
+        }
+        // Duplicate outgoing keys trigger SQLite's constraint inside the transaction.
+        val failed = runCatching {
+            store.result(meeting.id, turns.map { it.copy(speaker = "B") }, listOf(action, action))
+        }
+        assertNotNull(failed.exceptionOrNull())
+        assertEquals(previous, store.get(meeting.id))
+    }
+
+    @Test fun editsPersistOnRetryWithoutMovingToADifferentSpeaker() = runBlocking {
+        store.save(meeting)
+        store.result(meeting.id, turns, listOf(action))
+        val corrected = action.copy(due = "Tuesday", review = false)
+        store.correct(meeting.id, corrected)
+        store.correct(meeting.id, corrected)
+        store.rename(meeting.id, "A", "Jaya")
+        store.result(meeting.id, turns, listOf(action.copy(id = 9)))
+        assertEquals(corrected.copy(id = 9), store.get(meeting.id)!!.facts.single())
+        assertEquals("Jaya", store.get(meeting.id)!!.names["A"])
+        assertEquals(2, count("feedback"))
+
+        store.result(meeting.id, turns.map { it.copy(speaker = "B") }, listOf(action.copy(owner = "Speaker B")))
+        val changed = store.get(meeting.id)!!
+        assertTrue(changed.facts.single().review)
+        assertNull(changed.facts.single().due)
+        assertTrue(changed.names.isEmpty())
+    }
+
+    @Test fun diagnosticsAreBoundedAndAllowlisted() = runBlocking {
+        store.save(meeting)
+        repeat(260) { store.trace(meeting.id, "AUDIO_CHECKPOINT_MS", it.toLong()) }
+        store.trace(meeting.id, "A sensitive transcript")
+        store.trace(meeting.id, "NOTES_MS", 918)
+        val diagnostics = store.diagnostics(meeting.id)
+        assertEquals(256, count("traces"))
+        assertTrue(diagnostics.any { it.contains("918 ms") })
+        assertFalse(db.queries().traces(meeting.id).any { it.event.contains("sensitive") })
+        assertFalse(diagnostics.any { it.contains("sensitive") })
+    }
+
+    @Test fun editsFollowOnlyTheUniqueTaskAcrossRegeneratedIdsAndReordering() = runBlocking {
+        store.save(meeting)
+        val send = action.copy(id = 1, text = "Send proposal", review = false)
+        val book = action.copy(id = 2, text = "Book train", review = false)
+        store.result(meeting.id, turns, listOf(send, book))
+        val corrected = send.copy(text = "Send revised proposal", owner = "Maya", due = "Tuesday")
+        store.correct(meeting.id, corrected)
+
+        val reordered = listOf(book.copy(id = 1), send.copy(id = 2))
+        store.result(meeting.id, turns, reordered)
+        assertEquals(listOf(book.copy(id = 1), corrected.copy(id = 2)),
+            store.get(meeting.id)!!.facts)
+
+        // Even though the previous ID is present, two matching targets are ambiguous.
+        val duplicates = listOf(send, send.copy(id = 2))
+        store.result(meeting.id, turns, duplicates)
+        assertEquals(duplicates.map { it.copy(review = true) }, store.get(meeting.id)!!.facts)
+
+        // The previous generation is now ambiguous in the opposite direction.
+        store.correct(meeting.id, corrected)
+        store.result(meeting.id, turns, listOf(send))
+        assertEquals(send.copy(review = true), store.get(meeting.id)!!.facts.single())
+    }
+
+    @Test fun deletingOneMeetingRemovesAllItsPrivateChildrenOnly() = runBlocking {
+        for (id in listOf("first", "second")) {
+            store.save(meeting.copy(id = id))
+            store.result(id, turns, listOf(action))
+            store.rename(id, "A", "Test alias")
+            store.correct(id, action.copy(review = false))
+        }
+        store.delete("first")
+        store.trace("first", "TURN_COUNT", 20)
+        assertNull(store.get("first"))
+        assertEquals(2, store.get("second")!!.turns.size)
+        for (table in listOf("turns", "facts", "evidence", "aliases", "feedback", "traces")) {
+            assertEquals(table, 0, count(table))
+        }
+    }
+
+    @Test fun aMergedClusterCannotInheritAnUnrelatedSpeakersAlias() = runBlocking {
+        val separate = listOf(turns.first(), turns.last().copy(speaker = "B"))
+        store.save(meeting)
+        store.result(meeting.id, separate, emptyList())
+        store.rename(meeting.id, "A", "Jaya")
+        store.result(meeting.id, turns, emptyList())
+        assertTrue(store.get(meeting.id)!!.names.isEmpty())
+    }
+
+    @Test fun rejectingAnItemDeletesItsLinksAndSuppressesOnlyItsExactReplay() = runBlocking {
+        store.save(meeting)
+        store.result(meeting.id, turns, listOf(action))
+        store.reject(meeting.id, action)
+        store.reject(meeting.id, action)
+        assertEquals(1, count("feedback"))
+        assertEquals(0, count("evidence"))
+        assertEquals(2, count("turns"))
+        store.result(meeting.id, turns, listOf(action.copy(id = 21)))
+        assertTrue(store.get(meeting.id)!!.facts.isEmpty())
+        val changed = action.copy(due = "Wednesday")
+        store.result(meeting.id, turns, listOf(changed))
+        assertEquals(changed, store.get(meeting.id)!!.facts.single())
+        store.result(meeting.id, turns.map { it.copy(speaker = "B") }, listOf(action))
+        assertEquals(action, store.get(meeting.id)!!.facts.single())
+    }
+
+    @Test fun privateDatabaseSurvivesReopening() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "room-test-${UUID.randomUUID()}.db"
+        val privateDb = context.noBackupFilesDir.resolve(name)
+        try {
+            RoomStore(MinutesDatabase.open(context, name)).use {
+                it.save(meeting)
+                it.result(meeting.id, turns, listOf(action))
+                it.rename(meeting.id, "A", "Jaya")
+            }
+            assertTrue(privateDb.isFile)
+            assertFalse(context.getDatabasePath(name).exists())
+            RoomStore(MinutesDatabase.open(context, name)).use {
+                val detail = it.get(meeting.id)!!
+                assertEquals(turns, detail.turns)
+                assertEquals("Jaya", detail.names["A"])
+                assertTrue(it.diagnostics(meeting.id).any { line -> line.contains("corrected") })
+            }
+        } finally {
+            SQLiteDatabase.deleteDatabase(privateDb)
+        }
+    }
+
+    @Test fun rejectingAnEditedPredictionBlocksBothExactForms() = runBlocking {
+        store.save(meeting)
+        store.result(meeting.id, turns, listOf(action))
+        val edited = action.copy(due = "Monday", text = "Revised proposal", review = false)
+        store.correct(meeting.id, edited)
+        store.reject(meeting.id, edited)
+        store.result(meeting.id, turns, listOf(action, edited.copy(id = 12)))
+        assertTrue(store.get(meeting.id)!!.facts.isEmpty())
+        val changed = action.copy(owner = "Speaker B")
+        store.result(meeting.id, turns, listOf(changed))
+        assertEquals(changed, store.get(meeting.id)!!.facts.single())
+    }
+
+    @Test fun rejectedEvidenceFollowsTheAudioWhenTurnIdsAndCitationOrderChange() = runBlocking {
+        store.save(meeting)
+        store.result(meeting.id, turns, listOf(action))
+        store.reject(meeting.id, action)
+        val replayed = turns.map { it.copy(id = it.id + 10) }
+        val renumbered = action.copy(id = 9, evidence = listOf(11, 12))
+        store.result(meeting.id, replayed, listOf(renumbered))
+        assertTrue(store.get(meeting.id)!!.facts.isEmpty())
+
+        val differentAudio = replayed.map { it.copy(startMs = it.startMs + 50, endMs = it.endMs + 50) }
+        store.result(meeting.id, differentAudio, listOf(renumbered))
+        assertEquals(renumbered, store.get(meeting.id)!!.facts.single())
+    }
+
+    private fun count(table: String): Int = db.openHelper.readableDatabase
+        .query("SELECT COUNT(*) FROM $table WHERE meetingId = 'first'")
+        .use { rows -> rows.moveToFirst(); rows.getInt(0) }
+}
