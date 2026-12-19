@@ -107,7 +107,7 @@ class FixtureReplayTest {
         return lag
     }
 
-    private inner class Stats(paced: Boolean) {
+    private inner class Stats(private val paced: Boolean) {
         var start = 0L
         private var peak = 0L
         private var totalPss = 0L
@@ -115,6 +115,7 @@ class FixtureReplayTest {
         var lag = 0L
         private val ids = mutableSetOf<Long>()
         private val voices = mutableSetOf<String>()
+        private val timings = CaptionTiming()
         private val tokens = Regex("""\S+""")
         val values = mutableMapOf(
             "paced" to (if (paced) 1L else 0L), "duration_ms" to 0L, "elapsed_ms" to -1L,
@@ -122,19 +123,35 @@ class FixtureReplayTest {
             "diarization_ms" to -1L, "notes_ms" to -1L, "words" to 0L, "overlaps" to 0L,
             "facts" to 0L, "decisions" to 0L, "tasks" to 0L, "review" to 0L,
             "missing_evidence" to 0L, "validation_failures" to 0L, "failures" to 0L,
+            "parse_errors" to 0L, "invalid_rows" to 0L, "rejected_claims" to 0L,
+            "reviewed_claims" to 0L, "format_fallbacks" to 0L, "summary_retries" to 0L,
+            "native_errors" to 0L, "gpu_fallbacks" to 0L,
         )
 
         fun increment(key: String, by: Long = 1L) { values[key] = values.getValue(key) + by }
 
         fun event(name: String) {
-            if (name == "VALIDATION_FAILED") increment("validation_failures")
+            when (name) {
+                "VALIDATION_FAILED" -> increment("validation_failures")
+                "DRAFT_INVALID" -> increment("parse_errors")
+                "CITATION_INVALID" -> increment("invalid_rows")
+                "CLAIM_REJECTED" -> increment("rejected_claims")
+                "CLAIM_REVIEW" -> increment("reviewed_claims")
+                "FORMAT_FALLBACK" -> increment("format_fallbacks")
+                "SUMMARY_RETRY" -> increment("summary_retries")
+                "NATIVE_ERROR" -> increment("native_errors")
+                "GPU_FALLBACK" -> increment("gpu_fallbacks")
+            }
         }
 
         fun observe(update: Update) {
             when (update.kind) {
-                Update.Kind.PARTIAL -> if (values["first_partial_ms"] == -1L && update.text.isNotBlank()) {
-                    values["first_partial_ms"] = now() - start
+                Update.Kind.PARTIAL -> if (paced && update.text.isNotBlank()) {
+                    val elapsed = now() - start
+                    if (values["first_partial_ms"] == -1L) values["first_partial_ms"] = elapsed
+                    timings.partial(update.text, elapsed)
                 }
+                Update.Kind.TURN -> if (paced) update.turn?.let { timings.commit(it, now() - start) }
                 Update.Kind.PROGRESS -> if (values["asr_ms"] == -1L) values["asr_ms"] = now() - start
                 Update.Kind.LABEL -> update.turn?.let { turn ->
                     ids += turn.id
@@ -173,6 +190,8 @@ class FixtureReplayTest {
             values["pss_peak_kb"] = peak
             values["pss_mean_kb"] = (totalPss + samples / 2) / samples // Nearest whole KiB.
             values["max_writer_lag_ms"] = lag
+            values["partial_lag_p95_ms"] = timings.p95()
+            values["partial_samples"] = timings.count.toLong()
             val success = values["failures"] == 0L && values["missing_evidence"] == 0L &&
                 ids.isNotEmpty() && voices.isNotEmpty() && values.getValue("facts") > 0L
             values["ok"] = if (success) 1L else 0L

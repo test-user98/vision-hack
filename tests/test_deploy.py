@@ -80,7 +80,7 @@ class DeployTest(unittest.TestCase):
         self.assertTrue(kwargs["check"])
         self.calls.append(args)
         if args[0] == "./gradlew":
-            self.assertEqual(args[1:], [":app:testDebugUnitTest", ":app:assembleDebug"])
+            self.assertEqual(args[1:], [":app:testDebugUnitTest", ":app:assembleDebug", ":app:assembleDebugAndroidTest"])
             return subprocess.CompletedProcess(args, 0)
         if args[0] == str(self.aapt):
             self.assertEqual(args[1:], ["dump", "permissions", str(self.apk)])

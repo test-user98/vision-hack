@@ -33,10 +33,18 @@ KIT_APK = deploy.ROOT / ".local/device-kit/app-debug-androidTest.apk"
 TEST_PACKAGE = "dev.vision.meet.test"
 RUNNER = TEST_PACKAGE + "/androidx.test.runner.AndroidJUnitRunner"
 TEST_CLASS = "dev.vision.meet.FixtureReplayTest"
+QUALITY_CLASS = "dev.vision.meet.NotesQualityTest"
+QUALITY_HITS = ("decision_hit", "corrected_hit", "second_hit", "open_hit")
+QUALITY_KEYS = frozenset("""
+    ok elapsed_ms facts points decisions tasks review valid_refs stale_hits dropped_hits
+    validation_failures gpu_fallbacks failures
+""".split()).union(QUALITY_HITS)
 METRICS = frozenset("""
     ok paced duration_ms elapsed_ms after_stop_ms first_partial_ms turns words
     speakers overlaps facts decisions tasks review missing_evidence pss_kb pss_peak_kb pss_mean_kb
     max_writer_lag_ms asr_ms diarization_ms notes_ms validation_failures failures
+    parse_errors invalid_rows rejected_claims reviewed_claims format_fallbacks summary_retries
+    native_errors gpu_fallbacks partial_lag_p95_ms partial_samples
 """.split())
 
 
@@ -160,32 +168,89 @@ def idle(phone):
         raise Refused("Minutes is active or its service state is unknown. Rehearsal skipped.")
 
 
-def test_command(token, paced):
+def filtered_command(test, extras, label, keys):
     # Filter on Android before USB transport. Never return runner stdout, errors,
     # traces or arbitrary strings. Repeat the metric checks on the host.
-    pair = '"(' + "|".join(sorted(METRICS)) + ')":[ ]*-?[0-9]+'
-    pattern = (r'^INSTRUMENTATION_STATUS: metrics=[{]' + pair + '(,[ ]*' + pair +
+    pair = '"(' + "|".join(sorted(keys)) + ')":[ ]*-?[0-9]+'
+    pattern = (r'^INSTRUMENTATION_STATUS: ' + label + '=[{]' + pair + '(,[ ]*' + pair +
                r')*[}]$|^INSTRUMENTATION(_STATUS)?_CODE: -?[0-9]+$')
-    command = shlex.join(["am", "instrument", "-w", "-r", "-e", "class", TEST_CLASS,
-                          "-e", "fixture", token, "-e", "paced", str(paced).lower(), RUNNER])
+    command = shlex.join(["am", "instrument", "-w", "-r", "-e", "class", test, *extras, RUNNER])
     return command + " 2>&1 | grep -E " + shlex.quote(pattern)
 
 
-def result(output, clip, paced):
+def test_command(token, paced):
+    extras = ["-e", "fixture", token, "-e", "paced", str(paced).lower()]
+    return filtered_command(TEST_CLASS, extras, "metrics", METRICS)
+
+
+def run_test(phone, command, timeout):
+    # A native inference call may outlive Kotlin's coroutine timeout.
+    completed = subprocess.run(
+        [*phone.command, "shell", "-T", command],
+        cwd=deploy.ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, check=True, timeout=timeout,
+    )
+    return completed.stdout.decode("ascii")
+
+
+def read_metrics(output, label, keys):
     lines = output.splitlines()
-    prefix = "INSTRUMENTATION_STATUS: metrics="
+    prefix = f"INSTRUMENTATION_STATUS: {label}="
     rows = [line[len(prefix):] for line in lines if line.startswith(prefix)]
     if (len(rows) != 1 or not lines or lines[-1] != "INSTRUMENTATION_CODE: -1"
             or "INSTRUMENTATION_STATUS_CODE: 0" not in lines
             or any(line.startswith("INSTRUMENTATION_STATUS_CODE: -") for line in lines)):
-        raise Refused("The fixture test failed or returned incomplete metrics.")
-    metrics = json.loads(rows[0])
-    if (not isinstance(metrics, dict) or metrics.keys() != METRICS
+        raise Refused("Incomplete instrumentation result. Rebuild and install matching app and test APKs.")
+    metrics = json.loads(rows[0], object_pairs_hook=lambda pairs: dict(pairs) if len(pairs) == len(keys) else None)
+    if (not isinstance(metrics, dict) or metrics.keys() != keys
             or any(type(value) is not int for value in metrics.values())
-            or metrics["paced"] != int(paced) or metrics["ok"] not in (0, 1)
-            or metrics["duration_ms"] != clip.stats["duration_ms"]):
-        raise Refused("Invalid fixture metric schema or duration.")
+            or metrics["ok"] not in (0, 1)):
+        raise Refused("Unexpected instrumentation schema. Rebuild and install matching app and test APKs.")
     return metrics
+
+
+def point_count(metrics):
+    # Every fact is exactly one of POINT, DECISION or ACTION.
+    points = metrics["facts"] - metrics["decisions"] - metrics["tasks"]
+    if (min(points, metrics["decisions"], metrics["tasks"], metrics["review"]) < 0
+            or metrics["review"] > metrics["facts"]):
+        raise Refused("Inconsistent note counts.")
+    return points
+
+
+def result(output, clip, paced):
+    metrics = read_metrics(output, "metrics", METRICS)
+    if metrics["paced"] != int(paced) or metrics["duration_ms"] != clip.stats["duration_ms"]:
+        raise Refused("Invalid fixture metric schema or duration.")
+    metrics["points"] = point_count(metrics)
+    return metrics
+
+
+def quality(phone, expected):
+    idle(phone)
+    verify_target(phone, expected)
+    command = filtered_command(QUALITY_CLASS, ["-e", "quality", "true"], "quality", QUALITY_KEYS)
+    try:
+        metrics = read_metrics(run_test(phone, command, 180), "quality", QUALITY_KEYS)
+        if (min(metrics.values()) < 0 or any(metrics[key] > 1 for key in QUALITY_HITS)
+                or metrics["points"] != point_count(metrics)
+                or sum(metrics[key] for key in QUALITY_HITS) > metrics["facts"] - metrics["review"]
+                or metrics["decision_hit"] > metrics["decisions"]
+                or sum(metrics[key] for key in QUALITY_HITS[1:]) > metrics["tasks"]):
+            raise Refused("Invalid quality counters.")
+    except (Refused, ValueError, subprocess.CalledProcessError):
+        print(json.dumps({"quality": 1, "quality_pass": 0, "runner_failures": 1}), flush=True)
+        print("Quality test returned no valid result. Check the test APK. Continuing with audio.", file=sys.stderr)
+        return False
+    # Kotlin's ok means generation completed. The coverage checks can still fail.
+    passed = (metrics["ok"] == 1 and metrics["points"] > 0 and all(metrics[key] for key in QUALITY_HITS)
+              and metrics["valid_refs"] == metrics["facts"]
+              and metrics["failures"] == metrics["stale_hits"] == metrics["dropped_hits"] == 0)
+    print(json.dumps({"quality": 1, "quality_pass": int(passed), **metrics}), flush=True)
+    if not passed:
+        print("Notes quality check failed. Check the hit, citation and error counts. Continuing with audio.",
+              file=sys.stderr)
+    return passed
 
 
 def replay(phone, clip, paced, expected):
@@ -205,14 +270,8 @@ def replay(phone, clip, paced, expected):
             if phone.private(f"wc -c < {dest}").strip() != str(clip.stats["pcm_bytes"]):
                 raise Refused("Fixture byte count differs on the phone.")
             idle(phone)
-            # A native inference call may outlive Kotlin's coroutine timeout.
-            completed = subprocess.run(
-                [*phone.command, "shell", "-T", test_command(token, paced)],
-                cwd=deploy.ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, check=True,
-                timeout=clip.stats["duration_ms"] / 1000 + 240,
-            )
-            return result(completed.stdout.decode("ascii"), clip, paced)
+            raw = run_test(phone, test_command(token, paced), clip.stats["duration_ms"] / 1000 + 240)
+            return result(raw, clip, paced)
         finally:
             try:
                 phone.private(f"rm -f {dest} {stem}.paced.pcm")
@@ -226,12 +285,18 @@ def main():
     parser.add_argument("--serial", help="Explicit ADB device selector")
     parser.add_argument("--kit", action="store_true", help="Use the matching locally signed CI test package")
     parser.add_argument("--paced", action="store_true", help="Feed audio at normal recording speed")
+    parser.add_argument("--fixture", type=int, action="append", help="One-based shortest-first index. Repeat to select several.")
+    parser.add_argument("--quality", action="store_true", help="Check synthetic meeting notes once before replay")
     parser.add_argument("--verify-only", action="store_true", help="Local WAV checks only")
     args = parser.parse_args()
     try:
         clips = fixtures(args.directory)
+        selected = set(args.fixture or range(1, len(clips) + 1))
+        if any(i < 1 or i > len(clips) for i in selected):
+            raise Refused(f"Fixture index must be between 1 and {len(clips)}.")
+        numbered = [(i, clip) for i, clip in enumerate(clips, 1) if i in selected]
         if args.verify_only:
-            for i, clip in enumerate(clips, 1):
+            for i, clip in numbered:
                 print(json.dumps({"fixture": i, **clip.stats}), flush=True)
             return 0
         package = KIT_APK if args.kit else TEST_APK
@@ -245,12 +310,12 @@ def main():
         phone.private("test -d .")  # run-as verifies the installed debug target
         if "Success" not in phone.adb("install", "-r", "-t", str(package)).splitlines():
             raise Refused("Android test APK installation failed.")
+        failed = args.quality and not quality(phone, expected)
         phone.private("umask 077; mkdir -p no_backup/rehearsal")
-        failed = False
-        for i, clip in enumerate(clips, 1):
+        for i, clip in numbered:
             metrics = replay(phone, clip, args.paced, expected)
             print(json.dumps({"fixture": i, **metrics}), flush=True)
-            failed |= metrics["ok"] == 0 or metrics["failures"] > 0
+            failed |= metrics["ok"] == 0 or metrics["failures"] > 0 or metrics["points"] == 0
         return int(failed)
     except Refused as error:
         print(str(error), file=sys.stderr)

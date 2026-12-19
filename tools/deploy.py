@@ -82,7 +82,7 @@ def output(args, source=None):
 
 def build():
     subprocess.run(
-        ["./gradlew", ":app:testDebugUnitTest", ":app:assembleDebug"],
+        ["./gradlew", ":app:testDebugUnitTest", ":app:assembleDebug", ":app:assembleDebugAndroidTest"],
         cwd=ROOT, check=True,
     )
     manifest = output([str(AAPT), "dump", "permissions", str(APK)])

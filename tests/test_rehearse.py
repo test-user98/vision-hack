@@ -16,9 +16,11 @@ import wave
 from tools import deploy, rehearse
 
 
-def runner_output(duration=10, paced=0, ok=1):
+def runner_output(duration=10, paced=0, ok=1, **override):
     metrics = dict.fromkeys(rehearse.METRICS, 0)
-    metrics.update(ok=ok, paced=paced, duration_ms=duration, first_partial_ms=-1)
+    metrics.update(ok=ok, paced=paced, duration_ms=duration, first_partial_ms=-1,
+                   facts=5, decisions=1, tasks=2)
+    metrics.update(override)
     return "\n".join((
         "INSTRUMENTATION_STATUS: class=dev.vision.meet.FixtureReplayTest",
         "INSTRUMENTATION_STATUS: test=replay",
@@ -30,6 +32,16 @@ def runner_output(duration=10, paced=0, ok=1):
         "INSTRUMENTATION_RESULT: stream=",
         "Time: 1.2", "OK (1 test)", "INSTRUMENTATION_CODE: -1", "",
     ))
+
+
+def quality_output(**override):
+    values = dict(ok=1, elapsed_ms=1000, facts=5, points=1, decisions=1, tasks=3,
+                  review=0, valid_refs=5, decision_hit=1, corrected_hit=1, second_hit=1,
+                  open_hit=1, stale_hits=0, dropped_hits=0, validation_failures=0,
+                  gpu_fallbacks=0, failures=0)
+    values.update(override)
+    return (f"INSTRUMENTATION_STATUS: quality={json.dumps(values)}\n"
+            "INSTRUMENTATION_STATUS_CODE: 0\nINSTRUMENTATION_CODE: -1\n")
 
 
 class RehearseTest(unittest.TestCase):
@@ -59,6 +71,7 @@ class RehearseTest(unittest.TestCase):
         self.problem = None
         self.probes = 0
         self.device = None
+        self.quality_response = quality_output()
 
     def wav(self, path, samples, rate=16_000):
         with wave.open(str(path), "wb") as out:
@@ -92,7 +105,16 @@ class RehearseTest(unittest.TestCase):
         else:
             self.assertEqual(cmd[:2], ["shell", "-T"])
             words = shlex.split(cmd[2])
-            if words[0] == "am":
+            if words[0] == "am" and words[6] == "dev.vision.meet.NotesQualityTest":
+                self.assertEqual(words[:11], [
+                    "am", "instrument", "-w", "-r", "-e", "class", "dev.vision.meet.NotesQualityTest",
+                    "-e", "quality", "true", rehearse.RUNNER,
+                ])
+                self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+                self.assertEqual(kwargs["timeout"], 180)
+                self.assertFalse(self.uploads)
+                out = self.quality_response
+            elif words[0] == "am":
                 self.assertEqual(words[:14], [
                     "am", "instrument", "-w", "-r", "-e", "class", rehearse.TEST_CLASS,
                     "-e", "fixture", self.token, "-e", "paced", str(self.paced).lower(),
@@ -107,6 +129,8 @@ class RehearseTest(unittest.TestCase):
                     out = runner_output(duration=11)
                 if self.problem == "test failed":
                     out = runner_output(ok=0)
+                if self.problem == "no points":
+                    out = runner_output(facts=3)
                 if self.problem == "invalid response":
                     out = "PRIVATE_TRANSCRIPT"
             else:
@@ -252,6 +276,76 @@ class RehearseTest(unittest.TestCase):
         self.assertNotIn("PRIVATE", out)
         self.assertNotIn("class=", out)
         self.assertEqual(rehearse.result(out, rehearse.inspect(self.file), False)["ok"], 1)
+
+    def test_selection_uses_original_shortest_first_ids_and_quality_once(self):
+        for n in (1, 2, 3, 5):
+            self.wav(self.root / f"{n}.wav", self.samples * 2 if n == 5 else self.samples[:32*n])
+        self.paced = True
+        results = self.run_cli("--quality", "--paced", "--fixture", "4")
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0]["quality_pass"], 1)
+        self.assertEqual((results[1]["fixture"], results[1]["duration_ms"]), (4, 10))
+        self.assertEqual(results[1]["points"], 2)
+        self.assertEqual(self.uploads, [self.samples])
+        self.assertEqual(self.probes, 3)
+        self.assertEqual(sum(rehearse.QUALITY_CLASS in c[-1] for c in self.commands), 1)
+
+    def test_selection_is_deduplicated_and_no_device_needed_for_verify_only(self):
+        self.wav(self.root / "short.wav", self.samples[:32])
+        self.wav(self.root / "long.wav", self.samples * 2)
+        rows = self.run_cli("--fixture", "3", "--fixture", "1", "--fixture", "3",
+                            "--quality", "--verify-only")
+        self.assertEqual([row["fixture"] for row in rows], [1, 3])
+        self.run_cli("--fixture", "0", expect=1)
+        self.run_cli("--fixture", "4", expect=1)
+        self.assertFalse(self.commands)
+
+    def test_failed_quality_check_still_runs_replay(self):
+        for raw in [quality_output(ok=0, failures=1), quality_output(open_hit=0),
+                    quality_output(stale_hits=1), quality_output(valid_refs=3),
+                    quality_output(facts=4, valid_refs=4, points=0),
+                    quality_output(points=2), quality_output(review=6), quality_output(review=5),
+                    quality_output(points=2, decisions=0), quality_output(points=2, tasks=2),
+                    quality_output(tasks="PRIVATE_TRANSCRIPT"), quality_output(bad_key=1)]:
+            self.uploads.clear()
+            self.quality_response = raw
+            checked, replayed = self.run_cli("--quality", expect=1)
+            self.assertEqual(checked["quality_pass"], 0)
+            self.assertEqual(replayed["fixture"], 1)
+            self.assertEqual(self.uploads, [self.samples])
+
+    def test_replay_requires_summary_even_if_generation_succeeded(self):
+        self.problem = "no points"
+        report, = self.run_cli(expect=1)
+        self.assertEqual((report["ok"], report["points"]), (1, 0))
+        self.assertEqual(self.deleted, [self.device])
+
+    def test_replay_rejects_inconsistent_fact_counts(self):
+        for override in (dict(facts=2), dict(tasks=-1), dict(decisions=-1), dict(review=6), dict(facts=5.0)):
+            with self.subTest(override=override), self.assertRaises(rehearse.Refused):
+                rehearse.result(runner_output(**override), rehearse.inspect(self.file), False)
+
+    def test_busy_and_changed_build_block_quality_and_transfer(self):
+        self.states = ["idle", "active"]
+        self.run_cli("--quality", expect=1)
+        self.states = ["idle"]
+        self.problem = "swap"
+        self.probes = 0
+        self.run_cli("--quality", expect=1)
+        self.assertFalse(self.uploads)
+        self.assertFalse(any("am instrument" in c[-1] for c in self.commands))
+
+    def test_shell_filter_limits_quality_to_exact_numeric_keys(self):
+        raw = (quality_output(ok="PRIVATE_PROMPT") + quality_output(PRIVATE_EXTRA=1)
+               + quality_output())
+        command = rehearse.filtered_command(rehearse.QUALITY_CLASS, ["-e", "quality", "true"],
+                                            "quality", rehearse.QUALITY_KEYS)
+        out = subprocess.check_output(
+            ["/bin/sh", "-c", 'am() { printf "%s" "$FIXTURE"; }\n' + command],
+            env={"FIXTURE": raw}, text=True,
+        )
+        self.assertNotIn("PRIVATE", out)
+        self.assertEqual(rehearse.read_metrics(out, "quality", rehearse.QUALITY_KEYS)["tasks"], 3)
 
 
 if __name__ == "__main__":
