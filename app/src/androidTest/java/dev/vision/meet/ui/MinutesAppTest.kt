@@ -1,0 +1,127 @@
+package dev.vision.meet.ui
+
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.vision.meet.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Fictional, in-memory data. No permissions, models or recordings required. */
+@RunWith(AndroidJUnit4::class)
+class MinutesAppTest {
+    @get:Rule val compose = createComposeRule()
+    private val actions = UiActions()
+    private val turn = Turn(8, 14_000, 16_200, "I'll send the file Friday.", "A")
+    private val task = Fact(5, FactType.ACTION, "Send file", listOf(8), "Speaker A", "Friday", review = true)
+    private val meeting = Meeting("example", "Launch review", 1_000, 50_000, Stage.READY)
+    private val detail = Detail(meeting, listOf(turn), listOf(task))
+    private val state = Screen(current = detail, models = mapOf("Speech" to true))
+
+    private fun show(screen: Screen = state) {
+        compose.setContent { MinutesApp(screen, actions) }
+    }
+
+    @Test fun emptyHomeStartsMeetingAndShowsSelectedProfile() {
+        show(state.copy(current = null, calendarAllowed = true))
+        val library = compose.onNode(hasScrollToIndexAction())
+        library.performScrollToNode(hasText("Your library is empty"))
+        compose.onNodeWithText("Your library is empty").assertIsDisplayed()
+        library.performScrollToIndex(0)
+        compose.onNodeWithContentDescription("On-device models and diagnostics").performClick()
+        compose.onNodeWithText("GPU with CPU fallback").assertIsSelected()
+        compose.onNodeWithText("CPU only").assertIsNotSelected().performClick()
+        compose.onNodeWithText("Done").performClick()
+        library.performScrollToNode(hasText("Start recording"))
+        compose.onNodeWithText("Start recording").performClick()
+        compose.runOnIdle {
+            assertEquals("cpu", actions.selectedProfile)
+            assertEquals(1, actions.starts)
+        }
+    }
+
+    @Test fun evidenceTapOpensTranscriptAndPlaysExactTurn() {
+        show()
+        compose.onNodeWithText("00:14").performClick()
+        compose.onNodeWithText("Transcript").assertIsSelected()
+        compose.onNodeWithText(turn.text).assertIsDisplayed()
+        compose.runOnIdle { assertEquals(turn.id, actions.played) }
+    }
+
+    @Test fun correctionPreservesSourceAndClearsUncertainty() {
+        show()
+        compose.onNodeWithText("Review").performClick()
+        compose.onNode(hasSetTextAction() and hasText("Friday")).performTextReplacement("Monday")
+        compose.onNodeWithText("Confirm").performClick()
+        compose.runOnIdle { assertEquals(task.copy(due = "Monday", review = false), actions.corrected) }
+    }
+
+    @Test fun unsupportedClaimRequiresConfirmationToRemove() {
+        show()
+        compose.onNodeWithText("Review").performClick()
+        compose.onNodeWithText("Remove from notes").performScrollTo().performClick()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.runOnIdle { assertNull(actions.rejected) }
+        compose.onNodeWithText("Remove from notes").performScrollTo().performClick()
+        compose.onNodeWithText("Remove").performClick()
+        compose.runOnIdle { assertEquals(task, actions.rejected) }
+    }
+
+    @Test fun namedSpeakerCanBecomeAnonymousAgain() {
+        show(state.copy(current = detail.copy(names = mapOf("A" to "Mira"))))
+        compose.onNodeWithText("Transcript").performClick()
+        compose.onNodeWithText("Mira").performClick()
+        compose.onNode(hasSetTextAction()).performTextClearance()
+        compose.onNodeWithText("Remove name").performClick()
+        compose.runOnIdle { assertEquals("A" to "", actions.renamed) }
+    }
+
+    @Test fun interruptedMeetingRetainsPlaybackAndRetry() {
+        val interrupted = Detail(meeting.copy(stage = Stage.INTERRUPTED), emptyList(), emptyList())
+        show(state.copy(current = interrupted))
+        compose.onNodeWithText("Recording interrupted").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Play full recording").performClick()
+        compose.onNodeWithText("Try again").performClick()
+        compose.runOnIdle { assertEquals(0, actions.retries) }
+        compose.onNodeWithText("Regenerate").performClick()
+        compose.runOnIdle {
+            assertEquals(0L, actions.played)
+            assertEquals(1, actions.retries)
+        }
+    }
+
+    @Test fun busyMeetingDisablesMutatingMenuActions() {
+        show(state.copy(busy = true))
+        compose.onNodeWithContentDescription("Meeting options").performClick()
+        compose.onNodeWithText("Delete meeting").assertIsNotEnabled()
+        compose.onNodeWithText("Regenerate notes").assertIsNotEnabled()
+    }
+}
+
+private class UiActions : Actions {
+    var starts = 0
+    var retries = 0
+    var selectedProfile = ""
+    var played = -1L
+    var renamed: Pair<String, String>? = null
+    var corrected: Fact? = null
+    var rejected: Fact? = null
+
+    override fun record(title: String?) { starts++ }
+    override fun retry() { retries++ }
+    override fun profile(value: String) { selectedProfile = value }
+    override fun play(turnId: Long) { played = turnId }
+    override fun playAll() { played = 0L }
+    override fun rename(speaker: String, name: String) { renamed = speaker to name }
+    override fun correct(fact: Fact) { corrected = fact }
+    override fun reject(fact: Fact) { rejected = fact }
+    override fun stop() = Unit
+    override fun open(id: String) = Unit
+    override fun home() = Unit
+    override fun calendar() = Unit
+    override fun delete() = Unit
+    override fun dismiss() = Unit
+}
