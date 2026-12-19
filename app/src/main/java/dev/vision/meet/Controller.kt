@@ -78,7 +78,7 @@ internal class Controller(private val context: Context, internal val store: Meet
         }
         // A removed optional pack must never prevent the default recogniser starting.
         val saved = prefs.getString("profile", "balanced")
-        val selected = saved?.takeIf { it in RunProfile.presets && (it != "fast" || fast) } ?: "balanced"
+        val selected = saved?.takeIf { it in RunProfile.livePresets && (it != "fast" || fast) } ?: "balanced"
         if (selected == "fast") readiness["Live transcription"] = true
         val hint = SpeechHint.parse(prefs.getString("speechHint", null))
         change { it.copy(models = readiness, fastInstalled = fast, profile = selected, speechHint = hint) }
@@ -104,7 +104,7 @@ internal class Controller(private val context: Context, internal val store: Meet
     }
 
     override fun profile(value: String) {
-        if (screen.busy || screen.current != null || value !in RunProfile.presets) return
+        if (screen.busy || screen.current != null || value !in RunProfile.livePresets) return
         if (value == "fast" && !screen.fastInstalled) return
         prefs.edit().putString("profile", value).apply()
         change { it.copy(profile = value) }
@@ -124,7 +124,7 @@ internal class Controller(private val context: Context, internal val store: Meet
             ?: SimpleDateFormat("'Meeting' · d MMM, h:mm a", Locale.ENGLISH).format(Date(now))
         val meeting = Meeting(UUID.randomUUID().toString(), name, now, profile = selectedRun.key)
         change { it.copy(current = Detail(meeting, emptyList(), emptyList()), busy = true,
-            status = null, diagnostics = emptyList(), partial = "", level = 0f, suggestion = null, reviewTurnId = null) }
+            status = null, diagnostics = emptyList(), partial = "", level = 0f, suggestion = null, reviewTurnId = null, reviewFactId = null) }
         try {
             MeetingService.begin(context, meeting.id)
         } catch (_: Exception) {
@@ -147,12 +147,13 @@ internal class Controller(private val context: Context, internal val store: Meet
         }
     }
 
-    internal suspend fun show(id: String, focus: Long? = null) {
+    internal suspend fun show(id: String, focus: Long? = null, factId: Long? = null) {
         val detail = store.get(id)
         val history = store.recent()
         val diagnostics = store.diagnostics(id)
         change { it.copy(current = detail, recent = history, busy = false, partial = "", level = 0f,
             diagnostics = diagnostics, playingTurn = null, status = null, suggestion = null,
+            reviewFactId = factId?.takeIf { target -> detail?.facts?.any { it.id == target && it.review } == true },
             reviewTurnId = focus?.takeIf { target -> detail?.turns?.any { it.id == target } == true }) }
     }
 
@@ -183,13 +184,15 @@ internal class Controller(private val context: Context, internal val store: Meet
 
     override fun openSuggestion() = command {
         val suggestion = screen.suggestion ?: return@command
-        if (screen.current == null) show(suggestion.meetingId, suggestion.turn.id)
+        if (screen.current != null) return@command
+        show(suggestion.meetingId, suggestion.turn.id, suggestion.factId)
     }
 
     override fun dismissSuggestion() = command {
         val suggestion = screen.suggestion ?: return@command
         if (screen.current != null) return@command
-        store.rateTurn(suggestion.meetingId, suggestion.turn, TranscriptFeedback(TranscriptVote.SKIP))
+        if (suggestion.factId != null) store.skipNoteReview(suggestion.meetingId, suggestion.factId)
+        else store.rateTurn(suggestion.meetingId, suggestion.turn, TranscriptFeedback(TranscriptVote.SKIP))
         change { it.copy(suggestion = null) }
     }
 
@@ -206,7 +209,7 @@ internal class Controller(private val context: Context, internal val store: Meet
         stopPlayback()
         val last = screen.current
         change { it.copy(current = null, partial = "", diagnostics = emptyList(), status = null,
-            reviewTurnId = null, suggestion = null) }
+            reviewTurnId = null, reviewFactId = null, suggestion = null) }
         if (last != null && last.meeting.id == screen.recent.firstOrNull()?.id) offer(last)
         calendar()
     }
@@ -254,6 +257,7 @@ internal class Controller(private val context: Context, internal val store: Meet
 
     override fun rename(speaker: String, name: String) = edit { store.rename(it, speaker, name) }
     override fun correct(fact: Fact) = edit { store.correct(it, fact) }
+    override fun addAction(turn: Turn, fact: Fact) = edit { store.addAction(it, turn, fact) }
     override fun reject(fact: Fact) = edit { store.reject(it, fact) }
     private fun edit(write: suspend (String) -> Unit) = command {
         val id = screen.current?.meeting?.id ?: return@command
@@ -271,7 +275,7 @@ internal class Controller(private val context: Context, internal val store: Meet
             store.delete(id)
         }
         val recent = store.recent()
-        change { it.copy(recent = recent, current = null, diagnostics = emptyList(), reviewTurnId = null, suggestion = null) }
+        change { it.copy(recent = recent, current = null, diagnostics = emptyList(), reviewTurnId = null, reviewFactId = null, suggestion = null) }
     }
 }
 

@@ -5,6 +5,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
@@ -33,6 +34,8 @@ class PipelineTest {
         var speechReady = true
         var notesReady = true
         var failDecoder = false
+        var draft = "I will"
+        var clockMs = 0L
         var classify: () -> List<Turn> = { listOf(labelled) }
         var extract: (List<Turn>) -> List<Fact> = { listOf(action) }
 
@@ -41,11 +44,12 @@ class PipelineTest {
                 override fun available() = speechReady
                 override fun start(onPartial: (String) -> Unit, onTurn: (Turn) -> Unit): StreamingSpeech {
                     stages.add("start")
+                    clockMs += 37L
                     return object : StreamingSpeech {
                         override fun accept(samples: ShortArray) {
                             if (failDecoder) error("private audio detail")
                             this@Fixture.samples.addAll(samples.asList())
-                            onPartial("I will")
+                            onPartial(draft)
                         }
                         override fun finish() {
                             stages.add("finish")
@@ -72,15 +76,71 @@ class PipelineTest {
                     return extract(turns)
                 }
             },
-            now = { 0L },
+            now = { clockMs },
             emit = { updates.add(it) },
         )
 
         suspend fun replay() = pipeline.run(file, 123L) { true }
 
+        fun timing(code: String) = updates.filter { it.kind == Update.Kind.TRACE && it.text == code }
+            .map { it.value }
+
         fun assertWarned(event: String) {
             assertTrue(updates.any { it.kind == Update.Kind.TRACE && it.text == event })
             assertTrue(updates.any { it.kind == Update.Kind.WARNING })
+        }
+    }
+
+    @Test fun warmDecoderCanStartBeforeMicFileAndReadTheFirstTwentyMillisecondFrame() = runTest {
+        for (fileExists in listOf(true, false)) {
+            val f = Fixture()
+            if (fileExists) f.file.writeBytes(ByteArray(0)) else assertTrue(f.file.delete())
+            var stopped = false
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                delay(20)
+                f.file.writeBytes(ByteArray(640))
+            }
+            val job = launch(start = CoroutineStart.UNDISPATCHED) {
+                f.pipeline.run(f.file, 123L) { stopped }
+            }
+            delay(21)
+            assertEquals(320, f.samples.size)
+            assertEquals(listOf(37L), f.timing("STT_LOAD_MS"))
+            assertEquals(listOf(0L), f.timing("STT_START_LAG_MS"))
+            assertEquals(listOf(20L), f.timing("FIRST_INPUT_MS"))
+            // Once the first caption arrives, stop waking up at the faster rate.
+            f.file.appendBytes(ByteArray(640))
+            delay(30)
+            assertEquals(320, f.samples.size)
+            stopped = true
+            job.join()
+            assertEquals(640, f.samples.size)
+        }
+    }
+
+    @Test fun missingLiveFileTimesOutAndReleasesTheDecoderWithoutCreatingAudio() = runTest {
+        val f = Fixture()
+        assertTrue(f.file.delete())
+        f.pipeline.run(f.file, 123L) { false }
+        f.assertWarned("STT_FAILED")
+        assertFalse(f.file.exists())
+        assertTrue(f.timing("FIRST_INPUT_MS").isEmpty())
+        assertEquals(listOf("start", "close"), f.stages)
+    }
+
+    @Test fun firstInputIsSubmittedAudioAtFirstNonblankPartialOrCommitNotEntireBacklog() = runTest {
+        for (hasDraft in listOf(true, false)) {
+            val f = Fixture()
+            f.file.writeBytes(ByteArray(6400))
+            if (!hasDraft) f.draft = " "
+            var stopped = false
+            val job = launch(start = CoroutineStart.UNDISPATCHED) {
+                f.pipeline.run(f.file, 123L) { stopped }
+            }
+            assertEquals(listOf(200L), f.timing("STT_START_LAG_MS"))
+            stopped = true
+            job.join()
+            assertEquals(listOf(if (hasDraft) 100L else 200L), f.timing("FIRST_INPUT_MS"))
         }
     }
 
@@ -117,6 +177,9 @@ class PipelineTest {
         assertArrayEquals(shortArrayOf(Short.MIN_VALUE, Short.MAX_VALUE, 1), f.samples.toShortArray())
         assertArrayEquals(original, f.file.readBytes())
         assertFalse(f.updates.any { it.kind == Update.Kind.PARTIAL })
+        assertEquals(listOf(37L), f.timing("STT_LOAD_MS"))
+        assertTrue(f.timing("STT_START_LAG_MS").isEmpty())
+        assertTrue(f.timing("FIRST_INPUT_MS").isEmpty())
         assertTrue(f.updates.any { it.kind == Update.Kind.TRACE && it.text == "STT_REPLAY_MS" })
     }
 
@@ -207,5 +270,14 @@ class PipelineTest {
         assertEquals(listOf("REVIEW_OVERLAP", "REVIEW_OWNER", "REVIEW_ACTION"),
             f.updates.filter { it.kind == Update.Kind.TRACE && it.text.startsWith("REVIEW_") }
                 .map { it.text })
+    }
+
+    @Test fun emptyEvidenceIsACompletedCheckWithAnIntactTranscript() = runTest {
+        val f = Fixture().apply { extract = { emptyList() } }
+        f.replay()
+        assertTrue(f.updates.any { it.kind == Update.Kind.TRACE && it.text == "NO_SUPPORTED_NOTES" })
+        assertFalse(f.updates.any { it.kind == Update.Kind.WARNING })
+        assertEquals(listOf(labelled), f.labels)
+        assertTrue(f.facts.isEmpty())
     }
 }

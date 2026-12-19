@@ -46,4 +46,31 @@ class RetryPolicyTest {
         assertFalse(keepExistingResult(null, false, emptyList(), emptyList(), true))
         assertFalse(keepExistingResult(old, true, old.turns, old.facts, false))
     }
+
+    @Test fun evidenceReviewDoesNotLeaveMeetingsStuckInRetry() {
+        val warning = "Some claims could not be verified. Kept the previous transcript and notes."
+        val partial = old.meeting.copy(stage = Stage.PARTIAL, message = warning)
+        val ready = partial.copy(stage = Stage.READY, message = null)
+        assertEquals(ready, partial.reviewState())
+        assertEquals(ready, partial.copy(message = "No supported notes found. Review the transcript.").reviewState())
+        val retry = partial.copy(profile = "recall", stage = Stage.PROCESSING)
+        assertEquals(ready, finishState(retry, old.copy(meeting = partial), true, true, emptyList()))
+        assertEquals(ready.copy(profile = "recall"), finishState(retry, null, false, true, emptyList()))
+    }
+
+    @Test fun keepsOperationalWarningsAndInterruptionsVisible() {
+        val warning = "Some claims could not be verified."
+        val failed = old.meeting.copy(stage = Stage.PARTIAL, message = "Audio interrupted.")
+        val interrupted = failed.copy(stage = Stage.INTERRUPTED, message = warning)
+        assertEquals(failed, failed.copy(message = "$warning Audio interrupted.").reviewState())
+        assertEquals(interrupted, interrupted.reviewState())
+        assertEquals(failed, finishState(old.meeting, null, false, true, listOf("Audio interrupted.")))
+        assertEquals(Stage.PARTIAL, finishState(old.meeting, null, false, false, emptyList()).stage)
+    }
+
+    @Test fun aManualTaskIsNotAnObligationForTheGenerator() {
+        val manual = old.copy(facts = listOf(old.facts.single().copy(id = -1L)))
+        assertFalse(keepExistingResult(manual, true, old.turns, emptyList(), false))
+        assertFalse(keepExistingResult(manual, true, old.turns, listOf(old.facts.single().copy(review = true)), false))
+    }
 }

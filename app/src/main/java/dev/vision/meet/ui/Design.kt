@@ -24,7 +24,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -78,21 +77,39 @@ internal fun clock(ms: Long): String {
     return "%02d:%02d".format(Locale.ROOT, sec / 60, sec % 60)
 }
 
+private val speakerLabel = Regex("[A-Z]|[1-9][0-9]*")
+
+internal fun soloVoice(id: String?): String? = id?.takeIf(speakerLabel::matches)
+
 @Composable
-internal fun VoiceMarker(id: String?, names: Map<String, String>, modifier: Modifier = Modifier) {
-    val name = id?.let(names::get)
-    val description = when {
-        id == null -> "Unknown speaker"
-        name == null -> "Speaker $id"
-        else -> "$name, speaker $id"
+internal fun VoiceMarker(
+    id: String?, names: Map<String, String>, modifier: Modifier = Modifier,
+    overlap: Boolean = false, overlapVoices: String? = null,
+) {
+    if (overlap) {
+        // Old recordings may only say that voices overlapped. A lone label
+        // does not establish who was speaking over whom.
+        val shared = overlapVoices?.split(',')?.map(String::trim)?.distinct()
+            ?.takeIf { it.size > 1 && it.all(speakerLabel::matches) }
+        val description = shared?.joinToString(", ") { names[it] ?: "Speaker $it" } ?: "Voices unclear"
+        Text(shared?.joinToString(" + ") ?: "Voices", style = Small, fontWeight = FontWeight.Bold,
+            color = Honey, modifier = modifier.semantics { contentDescription = description })
+        return
     }
-    Text(name ?: id ?: "?", style = Small, fontWeight = FontWeight.Bold, color = Spruce,
+    val label = soloVoice(id)
+    val name = label?.let(names::get)
+    val description = when {
+        label == null -> "Unknown speaker"
+        name == null -> "Speaker $label"
+        else -> "$name, speaker $label"
+    }
+    Text(name ?: label ?: "Unclear", style = Small, fontWeight = FontWeight.Bold, color = Spruce,
         modifier = modifier.semantics { contentDescription = description })
 }
 
 @Composable
 internal fun OverlapLabel() {
-    Text("Overlap", style = Small, color = Honey, textDecoration = TextDecoration.Underline,
+    Text("Overlap", style = Small, color = Honey,
         modifier = Modifier.semantics { contentDescription = "Overlapping voices" })
 }
 

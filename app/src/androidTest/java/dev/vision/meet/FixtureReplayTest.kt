@@ -129,6 +129,7 @@ class FixtureReplayTest {
         val values = mutableMapOf(
             "paced" to (if (paced) 1L else 0L), "duration_ms" to 0L, "elapsed_ms" to -1L,
             "after_stop_ms" to -1L, "first_partial_ms" to -1L, "asr_ms" to -1L,
+            "stt_load_ms" to -1L, "startup_backlog_ms" to -1L, "first_input_ms" to -1L,
             "diarization_ms" to -1L, "notes_ms" to -1L, "words" to 0L, "overlaps" to 0L,
             "facts" to 0L, "decisions" to 0L, "tasks" to 0L, "review" to 0L,
             "missing_evidence" to 0L, "validation_failures" to 0L, "failures" to 0L,
@@ -177,6 +178,9 @@ class FixtureReplayTest {
                     if (fact.evidence.isEmpty() || fact.evidence.any { it !in ids }) increment("missing_evidence")
                 }
                 Update.Kind.TRACE -> when (update.text) {
+                    "STT_LOAD_MS" -> values["stt_load_ms"] = update.value
+                    "STT_START_LAG_MS" -> values["startup_backlog_ms"] = update.value
+                    "FIRST_INPUT_MS" -> values["first_input_ms"] = update.value
                     "STT_REPLAY_MS" -> values["asr_ms"] = update.value
                     "SPEAKER_MS" -> values["diarization_ms"] = update.value
                     "NOTES_MS" -> values["notes_ms"] = update.value

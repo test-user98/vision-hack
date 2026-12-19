@@ -13,8 +13,10 @@ import android.os.Message
 import android.os.Messenger
 import android.os.SystemClock
 import dev.vision.meet.notes.LocalNotes
+import dev.vision.meet.speech.ParakeetSpeech
 import dev.vision.meet.speech.SherpaSpeakers
 import dev.vision.meet.speech.SherpaSpeech
+import dev.vision.meet.speech.WhisperSpeech
 import java.io.Closeable
 import java.io.File
 import java.util.UUID
@@ -52,11 +54,23 @@ internal class Models(
     )
 
     companion object {
+        /** One recogniser per run. Experimental weights never load alongside live speech. */
+        internal fun speechFor(
+            root: File, run: RunProfile, onEmpty: (() -> Unit)? = null,
+        ): SpeechEngine = when (run.preset) {
+            "whisper", "turbo", "trelis" -> WhisperSpeech(
+                root, run.hint, WhisperSpeech.Pack.entries.single { it.folder == run.preset }, onEmpty,
+            )
+            "parakeet" -> ParakeetSpeech(root, onEmpty = onEmpty)
+            else -> SherpaSpeech(root, fast = run.preset == "fast", hint = run.hint,
+                blankPenalty = run.blankPenalty, beam = run.preset == "beam")
+        }
+
         fun create(context: Context, profile: String, log: (String) -> Unit = {}): Models {
             val root = File(context.noBackupFilesDir, "models")
             val run = RunProfile.parse(profile)
             return Models(
-                SherpaSpeech(root, fast = run.preset == "fast", hint = run.hint, blankPenalty = run.blankPenalty),
+                speechFor(root, run),
                 SherpaSpeakers(root, speakerCount = run.speakerCount),
                 LocalNotes(context, root, preferGpu = run.preset != "cpu", onEvent = log)
             )

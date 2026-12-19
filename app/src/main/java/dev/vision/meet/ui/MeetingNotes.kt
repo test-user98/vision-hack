@@ -2,17 +2,16 @@ package dev.vision.meet.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -26,6 +25,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,10 +38,18 @@ private enum class MenuAction { RETRY, DELETE, DIAGNOSTICS }
 @Composable
 internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
     var dialog by remember { mutableStateOf<MenuAction?>(null) }
-    var editing by remember { mutableStateOf<Fact?>(null) }
+    // Keep only an ID in saved state. A dismissed suggestion must not reopen
+    // when a new recording position, rating or confirmation arrives.
+    var editing by rememberSaveable {
+        mutableStateOf(state.reviewFactId?.takeIf { id -> detail.facts.any { it.id == id } })
+    }
+    var disputed by rememberSaveable { mutableStateOf(false) }
+    var addingFrom by rememberSaveable { mutableStateOf<Long?>(null) }
+    var submitted by remember { mutableStateOf<Fact?>(null) }
     var renaming by remember { mutableStateOf<String?>(null) }
     var transcript by rememberSaveable {
-        mutableStateOf(state.reviewTurnId != null || (detail.facts.isEmpty() && detail.turns.isNotEmpty()))
+        mutableStateOf(editing == null &&
+            (state.reviewTurnId != null || (detail.facts.isEmpty() && detail.turns.isNotEmpty())))
     }
     var source by rememberSaveable { mutableStateOf(state.reviewTurnId) }
     var original by rememberSaveable { mutableStateOf(false) }
@@ -54,8 +63,37 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
     val turns = remember(detail.turns) { detail.turns.associateBy { it.id } }
     val meeting = detail.meeting
     val partial = meeting.stage == Stage.PARTIAL || meeting.stage == Stage.INTERRUPTED
+    val finished = meeting.stage == Stage.READY || meeting.stage == Stage.PARTIAL
+    val canRate = !state.busy && finished
     val play = state.playingTurn
     val reviewCount = detail.facts.count { it.review }
+    val groups = remember(detail.facts) { detail.facts.groupBy { it.type } }
+
+    // Only navigate after the store returns the matching task. A failed save
+    // must not move the user away from their selected transcript line.
+    LaunchedEffect(submitted, groups, state.busy, state.status) {
+        val requested = submitted ?: return@LaunchedEffect
+        if (state.status != null) {
+            submitted = null
+            return@LaunchedEffect
+        }
+        if (state.busy) return@LaunchedEffect
+        val position = groups[FactType.ACTION].orEmpty().indexOfLast {
+            it.id < 0 && !it.review && it.text == requested.text && it.owner == requested.owner &&
+                it.due == requested.due && it.evidence == requested.evidence
+        }
+        if (position >= 0) {
+            transcript = false
+            source = null
+            // Count preceding status cards, sections and the action heading.
+            val intro = listOf(partial, reviewCount > 0).count { it }
+            val earlier = FactType.entries.takeWhile { it != FactType.ACTION }.sumOf { type ->
+                groups[type]?.let { it.size + 1 } ?: 0
+            }
+            notesPosition.requestScrollToItem(intro + earlier + 1 + position)
+            submitted = null
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         TopBar(meeting, state.busy, actions::home, play, onPlay = {
@@ -86,9 +124,11 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
                         if (partial) Incomplete(meeting, state.busy) { dialog = MenuAction.RETRY }
                         if (detail.turns.isNotEmpty()) {
                             val tip = when {
-                                original -> "Original speech recognition"
-                                detail.turns.any { it.speaker != null } -> "Tap a name to rename · Tap a time to listen and rate"
-                                else -> "Tap a time to listen and rate"
+                                !canRate -> "Tap a time to listen."
+                                original -> "Original transcript. Tap a line to review the formatted text."
+                                detail.turns.any { !it.overlap && soloVoice(it.speaker) != null } ->
+                                    "Tap text to rate or add an action, a time to listen or a speaker to rename."
+                                else -> "Tap text to rate or add an action. Tap a time to listen."
                             }
                             Text(tip, style = Small, modifier = Modifier.padding(horizontal = 6.dp))
                         }
@@ -102,13 +142,17 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
                     TranscriptLine(
                         turn, detail.names, text = if (original) turn.text else reading,
                         edited = !original && rating?.correction != null, focused = active,
-                        playing = play == turn.id, canEdit = !state.busy, onPlay = {
+                        playing = play == turn.id, canEdit = !state.busy, canRate = canRate,
+                        onRate = {
+                            if (play != null) actions.stopPlayback()
+                            original = false
+                            source = turn.id
+                        }, onPlay = {
                             source = turn.id
                             actions.play(turn.id)
                         }, onName = { renaming = it },
                     )
-                    if (active && !state.busy && !original &&
-                        (meeting.stage == Stage.READY || meeting.stage == Stage.PARTIAL)) {
+                    if (active && canRate && !original) {
                         Column(Modifier.fillMaxWidth().background(Mint).padding(horizontal = 8.dp)) {
                             Text(when (rating?.vote) {
                                 TranscriptVote.UP -> "Marked accurate"
@@ -116,11 +160,19 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
                                 TranscriptVote.CORRECTED -> "Your correction · Original kept"
                                 else -> "Are these words right?"
                             }, style = Small, color = Ink)
-                            TranscriptFeedbackBar(
-                                reading, rating, last = turn.id == detail.turns.lastOrNull()?.id,
-                                playing = play == turn.id, listen = { actions.playForEdit(turn.id) },
-                                stop = actions::stopPlayback,
-                            ) { actions.rateTurn(turn.id, it) }
+                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                TranscriptFeedbackBar(
+                                    reading, rating, last = turn.id == detail.turns.lastOrNull()?.id,
+                                    playing = play == turn.id, listen = { actions.playForEdit(turn.id) },
+                                    stop = actions::stopPlayback,
+                                ) { actions.rateTurn(turn.id, it) }
+                                TextButton(onClick = { addingFrom = turn.id },
+                                    modifier = Modifier.heightIn(min = 48.dp)) {
+                                    Icon(Icons.Default.Add, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Add action")
+                                }
+                            }
                         }
                     }
                 }
@@ -140,17 +192,21 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
                 if (detail.facts.isEmpty() && !partial) {
                     item {
                         Panel {
-                            Text("No notes yet", style = Subheading)
-                            Text("Play the audio or try generating notes again.", style = Small)
-                            TextButton(enabled = !state.busy, onClick = { dialog = MenuAction.RETRY }) {
-                                Text("Generate notes")
+                            Text("No verified notes", style = Subheading)
+                            if (detail.turns.isNotEmpty()) {
+                                Text("Your transcript is ready. Tap a line to check the words or a time to hear the recording.", style = Small)
+                                TextButton(onClick = { transcript = true; source = null }) {
+                                    Text("Review transcript")
+                                }
+                            } else {
+                                Text("Use the play button above to check the recording.", style = Small)
                             }
                         }
                     }
                 }
                 FactType.entries.forEach { type ->
-                    val rows = detail.facts.filter { it.type == type }
-                    if (rows.isNotEmpty()) {
+                    val rows = groups[type].orEmpty()
+                    if (rows.isNotEmpty() || (type == FactType.ACTION && finished && detail.turns.isNotEmpty())) {
                         item {
                             SectionHeading(
                                 when (type) {
@@ -161,11 +217,24 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
                                 if (type == FactType.ACTION) rows.size.toString() else null,
                             )
                         }
-                        items(rows) { fact ->
+                        if (rows.isEmpty()) item {
+                            Text("No tasks yet. Open Transcript, tap a line and choose Add action.",
+                                style = Small, color = Spruce,
+                                modifier = Modifier.fillMaxWidth().clickable(
+                                    role = Role.Button, onClickLabel = "Open transcript",
+                                ) { source = null; transcript = true }.heightIn(min = 48.dp))
+                        }
+                        items(rows, key = { "note-${it.id}" }) { fact ->
                             NoteCard(
                                 fact, detail.names, fact.evidence.mapNotNull(turns::get),
                                 playingTurn = play, canEdit = !state.busy,
-                                onEdit = { editing = fact },
+                                confirmed = !fact.review && fact.id in detail.confirmedFactIds,
+                                onConfirm = { actions.correct(fact.copy(review = false)) },
+                                onEdit = { wrong ->
+                                    if (play != null && play !in fact.evidence) actions.stopPlayback()
+                                    disputed = wrong
+                                    editing = fact.id
+                                },
                                 onEvidence = { turn ->
                                     source = turn.id
                                     transcript = true
@@ -179,14 +248,28 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
         }
     }
 
-    editing?.let { fact ->
+    if (canRate) addingFrom?.let(turns::get)?.let { turn ->
+        val displayed = turn.copy(text = Hinglish.reading(turn, hint, detail.feedback[turn.id]))
+        EditFact(
+            original = Fact(0L, FactType.ACTION, "", listOf(turn.id)),
+            names = detail.names, evidence = listOf(displayed), disputed = false, suggestedTurn = turn.id,
+            playingTurn = play, onPlay = actions::play, stopPlayback = actions::stopPlayback,
+            close = { actions.stopPlayback(); addingFrom = null }, reject = null,
+        ) { fact ->
+            addingFrom = null
+            submitted = fact
+            actions.addAction(turn, fact)
+        }
+    }
+    if (!state.busy && editing != null) detail.facts.firstOrNull { it.id == editing }?.let { fact ->
         EditFact(
             fact, detail.names, evidence = fact.evidence.mapNotNull(turns::get).map { turn ->
                 turn.copy(text = Hinglish.reading(turn, hint, detail.feedback[turn.id]))
             },
-            playingTurn = play, onPlay = actions::play, stopPlayback = actions::stopPlayback,
+            disputed = disputed, playingTurn = play, onPlay = actions::play, stopPlayback = actions::stopPlayback,
+            suggestedTurn = state.reviewTurnId?.takeIf { state.reviewFactId == fact.id },
             close = {
-                if (fact.review) actions.stopPlayback()
+                actions.stopPlayback()
                 editing = null
             },
             reject = {
@@ -299,25 +382,28 @@ private fun Incomplete(meeting: Meeting, busy: Boolean, retry: () -> Unit) {
 @Composable
 private fun TranscriptLine(
     turn: Turn, names: Map<String, String>, text: String, edited: Boolean,
-    focused: Boolean, playing: Boolean, canEdit: Boolean,
-    onPlay: () -> Unit, onName: (String) -> Unit,
+    focused: Boolean, playing: Boolean, canEdit: Boolean, canRate: Boolean,
+    onRate: () -> Unit, onPlay: () -> Unit, onName: (String) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().background(if (playing || focused) Mint else Color.Transparent)) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            val id = turn.speaker
+            val id = if (turn.overlap) null else soloVoice(turn.speaker)
             val rename = if (id == null) Modifier else Modifier.clickable(
                 enabled = canEdit, role = Role.Button, onClickLabel = "Rename speaker",
             ) { onName(id) }
             Box(rename.sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 6.dp),
                 contentAlignment = Alignment.CenterStart) {
-                VoiceMarker(id, names)
+                VoiceMarker(id, names, overlap = turn.overlap, overlapVoices = turn.overlapVoices)
             }
             TimeButton(turn, playing, onPlay)
             if (turn.overlap) Box(Modifier.align(Alignment.CenterVertically)) { OverlapLabel() }
         }
         if (edited) Text("Corrected", style = Small, color = Spruce, modifier = Modifier.padding(start = 6.dp))
-        Text(text, style = TranscriptBody,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).padding(bottom = 8.dp))
+        val rate = if (canRate) Modifier.clickable(
+            role = Role.Button, onClickLabel = "Review transcript line", onClick = onRate,
+        ) else Modifier
+        Text(text, style = TranscriptBody, modifier = Modifier.fillMaxWidth().then(rate)
+            .heightIn(min = 48.dp).padding(horizontal = 6.dp).padding(bottom = 8.dp))
         HorizontalDivider(color = Line)
     }
 }
@@ -325,27 +411,35 @@ private fun TranscriptLine(
 @Composable
 private fun NoteCard(
     fact: Fact, names: Map<String, String>, evidence: List<Turn>, playingTurn: Long?, canEdit: Boolean,
-    onEdit: () -> Unit, onEvidence: (Turn) -> Unit,
+    confirmed: Boolean, onConfirm: () -> Unit, onEdit: (Boolean) -> Unit, onEvidence: (Turn) -> Unit,
 ) {
     Panel(background = if (fact.review) Cream else Color.White) {
         if (fact.review) {
+            Text("Unverified", style = Label, color = Honey)
             Text(ReviewPolicy.question(fact, evidence), style = Small, color = Honey, fontWeight = FontWeight.SemiBold)
+        } else if (confirmed) {
+            Text("Confirmed by you", style = Small, color = Spruce, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
-        Text(fact.text, style = Body, fontWeight = if (fact.type == FactType.ACTION) FontWeight.SemiBold else FontWeight.Normal)
+        Text(fact.text, style = Body,
+            fontWeight = if (!fact.review && fact.type == FactType.ACTION) FontWeight.SemiBold else FontWeight.Normal)
         if (fact.type == FactType.ACTION) {
             val owner = resolvedName(fact.owner, names) ?: if (fact.review) "Owner unclear" else "Open"
             val date = fact.due?.let { "Due $it" } ?: if (fact.review) "Date unverified" else "No due date"
             Text("$owner  ·  $date", style = Small, color = Ink)
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (evidence.isEmpty()) Text("No linked audio", style = Small)
-                evidence.forEach { turn ->
-                    TimeButton(turn, playingTurn == turn.id) { onEvidence(turn) }
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            if (evidence.isEmpty()) Text("No linked audio", style = Small)
+            evidence.forEach { turn ->
+                TimeButton(turn, playingTurn == turn.id) { onEvidence(turn) }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RatingButtons("Note", up = confirmed, enabled = canEdit,
+                    onUp = onConfirm, onDown = { onEdit(true) })
+                TextButton(enabled = canEdit, onClick = { onEdit(false) }) {
+                    Text(if (fact.review) "Review" else "Edit")
                 }
             }
-            TextButton(enabled = canEdit, onClick = onEdit) { Text(if (fact.review) "Review" else "Edit") }
         }
     }
 }

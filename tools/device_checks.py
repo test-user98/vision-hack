@@ -11,7 +11,8 @@ else:
     import rehearse
 
 
-CLASSES = ("CaptionTimingTest", "storage.RoomStoreTest", "ui.MinutesAppTest", "ReferenceScoreTest")
+CLASSES = ("CaptionTimingTest", "storage.RoomStoreTest", "ui.MinutesAppTest", "ReferenceScoreTest",
+           "storage.OverlapMigrationTest")
 ERRORS = ("IllegalStateException", "NoSuchMethodError", "NoClassDefFoundError", "AssertionError",
           "RuntimeException", "ComposeTimeoutException", "AppNotIdleException", "ActivityNotFoundException",
           "TimeoutException", "IllegalArgumentException", "ClassNotFoundException", "SecurityException",
@@ -44,7 +45,7 @@ def command():
         for m, method in enumerate(names, 1):
             rules.append(f"s/^INSTRUMENTATION_STATUS: test={method}$/M{m}/p")
             expected.add((c, m))
-    if len(expected) != 31:
+    if len(expected) != 40:
         raise rehearse.Refused("The synthetic suite changed. Verify the expected test list.")
     # Detect two actionable diagnostics before the generic exception rules.
     rules.extend([

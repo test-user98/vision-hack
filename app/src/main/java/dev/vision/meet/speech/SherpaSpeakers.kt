@@ -20,14 +20,14 @@ class SherpaSpeakers(root: File, private val speakerCount: Int? = null) : Speake
 
     override fun available() = segmentation.length() > 1_000_000 && embedding.length() > 39_000_000
 
-    override fun label(pcm: File, turns: List<Turn>): List<Turn> {
-        if (turns.isEmpty()) return emptyList()
-        check(available()) { "Speaker model files missing or incomplete" }
-        val config = OfflineSpeakerDiarizationConfig(
+    internal fun config(): OfflineSpeakerDiarizationConfig {
+        // Only a retry can confirm a count. Sample each ten-second window more
+        // often for groups. Auto and two-voice meetings keep the four-second stride.
+        val denser = speakerCount != null && speakerCount >= 3
+        return OfflineSpeakerDiarizationConfig(
             segmentation = OfflineSpeakerSegmentationModelConfig(
-                // Ten-second windows with a four-second stride.
                 pyannote = OfflineSpeakerSegmentationPyannoteModelConfig(
-                    model = segmentation.path, windowShiftRatio = 0.4f,
+                    model = segmentation.path, windowShiftRatio = if (denser) 0.2f else 0.4f,
                 ),
                 numThreads = 2,
             ),
@@ -36,7 +36,12 @@ class SherpaSpeakers(root: File, private val speakerCount: Int? = null) : Speake
             clustering = FastClusteringConfig(numClusters = speakerCount ?: -1, threshold = 0.71f),
             minDurationOn = 0.2f, minDurationOff = 0.2f,
         )
-        val engine = OfflineSpeakerDiarization(config = config)
+    }
+
+    override fun label(pcm: File, turns: List<Turn>): List<Turn> {
+        if (turns.isEmpty()) return emptyList()
+        check(available()) { "Speaker model files missing or incomplete" }
+        val engine = OfflineSpeakerDiarization(config = config())
         val spans = try {
             check(engine.sampleRate() == 16_000)
             engine.process(readPcm(pcm)).map { segment ->

@@ -67,7 +67,52 @@ class TimelineTest {
         assertEquals(listOf("I", "will do", "this"), result.map { it.text })
         assertEquals(listOf("A", null, "B"), result.map { it.speaker })
         assertEquals(listOf(false, true, false), result.map { it.overlap })
+        assertEquals(listOf(null, "A,B", null), result.map { it.overlapVoices })
         assertTrue(result.all { it.endMs > it.startMs })
+    }
+
+    @Test fun timedOverlapGroupsKeepWordsTogetherAndSplitOnlyWhenParticipantsChange() {
+        val turn = Turn(7, 100, 1_700, "yes हाँ wait please", wordTimesMs = listOf(100, 500, 900, 1300))
+        val result = alignSpeakers(listOf(turn), listOf(
+            SpeakerSpan(900, 1_700, 2), SpeakerSpan(20, 1_700, 7), SpeakerSpan(0, 900, 42),
+        ))
+        assertEquals(listOf(
+            Turn(1, 100, 900, "yes हाँ", overlap = true, wordTimesMs = listOf(100, 500), overlapVoices = "A,B"),
+            Turn(2, 900, 1_700, "wait please", overlap = true, wordTimesMs = listOf(900, 1300), overlapVoices = "B,C"),
+        ), result)
+    }
+
+    @Test fun differentPairsOnOneUntimedLineDoNotCreateAnInventedThreeWayConversation() {
+        val turn = Turn(1, 0, 1_000, "yes wait please")
+        val spans = listOf(SpeakerSpan(0, 500, 8), SpeakerSpan(50, 950, 2), SpeakerSpan(500, 1_000, 6))
+        assertEquals(listOf(turn.copy(overlap = true)), alignSpeakers(listOf(turn), spans))
+    }
+
+    @Test fun sustainedGroupLabelsExcludeSequentialAndRepeatedParticipants() {
+        val turn = Turn(1, 0, 1_200, "yes wait please")
+        val spans = listOf(
+            SpeakerSpan(0, 200, 9), // One nearby solo, then three simultaneous voices.
+            SpeakerSpan(200, 1_000, 6), SpeakerSpan(300, 800, 1), SpeakerSpan(400, 600, 3),
+            SpeakerSpan(500, 700, 6), SpeakerSpan(1_000, 1_200, 2),
+        )
+        assertEquals(listOf(turn.copy(overlap = true, overlapVoices = "B,C,D")),
+            alignSpeakers(listOf(turn), spans.reversed()))
+    }
+
+    @Test fun overlapLabelsRequireTheExistingJitterThresholdWithinTheSource() {
+        fun label(duration: Long, concurrent: Long) = alignSpeakers(
+            listOf(Turn(1, 0, duration, "हाँ")),
+            listOf(SpeakerSpan(0, duration + 500, 7), SpeakerSpan(duration - concurrent, duration + 500, 2)),
+        ).single()
+        for ((duration, threshold) in listOf(1_000L to 80L, 119L to 60L)) {
+            val jitter = label(duration, threshold - 1)
+            assertTrue(!jitter.overlap)
+            assertNull(jitter.overlapVoices)
+            val pair = label(duration, threshold)
+            assertTrue(pair.overlap)
+            assertNull(pair.speaker)
+            assertEquals("A,B", pair.overlapVoices)
+        }
     }
 
     @Test fun uncertainSequentialVoicesDoNotImplyOverlap() {
@@ -76,6 +121,34 @@ class TimelineTest {
             SpeakerSpan(0, 500, 1), SpeakerSpan(500, 1000, 2),
         )))
         assertEquals(listOf(turn), alignSpeakers(listOf(turn), emptyList()))
+    }
+
+    @Test fun existingOverlapCannotBecomeAnAttributedPromise() {
+        val clip = Turn(9, 0, 900, "I will", speaker = "A", overlap = true, wordTimesMs = listOf(0, 400))
+        for (spans in listOf(
+            emptyList(),
+            listOf(SpeakerSpan(0, 900, -1), SpeakerSpan(0, 900, 0)),
+            listOf(SpeakerSpan(0, 900, 0)),
+            listOf(SpeakerSpan(0, 400, 0), SpeakerSpan(400, 900, 1)),
+        )) {
+            assertEquals(listOf(clip.copy(id = 1, speaker = null)),
+                alignSpeakers(listOf(clip.copy(overlapVoices = "X,Y")), spans))
+        }
+        assertEquals(listOf(clip.copy(id = 1, speaker = null, overlapVoices = "A,B")),
+            alignSpeakers(listOf(clip), listOf(SpeakerSpan(0, 900, 0), SpeakerSpan(0, 900, 1))))
+    }
+
+    @Test fun denserSegmentationIsLimitedToConfirmedGroupRetries() {
+        val auto = SherpaSpeakers(temporary.root).config()
+        assertEquals(-1, auto.clustering.numClusters)
+        assertEquals(0.71f, auto.clustering.threshold, 0f)
+        assertEquals(0.4f, auto.segmentation.pyannote.windowShiftRatio, 0f)
+        for (count in 2..6) {
+            val retry = SherpaSpeakers(temporary.root, count).config()
+            assertEquals(count, retry.clustering.numClusters)
+            assertEquals(if (count == 2) 0.4f else 0.2f, retry.segmentation.pyannote.windowShiftRatio, 0f)
+        }
+        assertEquals(auto, SherpaSpeakers(temporary.root).config())
     }
 
     @Test fun longInvitationCannotAbsorbShortPromiseWithoutTimingEvidence() {
@@ -91,6 +164,16 @@ class TimelineTest {
         val turn = Turn(1, 0, 10_000, "I will.")
         val output = alignSpeakers(listOf(turn), listOf(SpeakerSpan(9990, 11_000, 3)))
         assertNull(output.single().speaker)
+    }
+
+    @Test fun duplicateOrOverlappingDetectionsCannotInflateOneSpeakersCoverage() {
+        val turn = Turn(1, 0, 1_000, "I will.")
+        val first = SpeakerSpan(0, 200, 5)
+        for (next in listOf(first, SpeakerSpan(100, 300, 5))) {
+            assertEquals(turn, alignSpeakers(listOf(turn), listOf(next, first)).single())
+        }
+        val disjoint = listOf(first, SpeakerSpan(600, 800, 5))
+        assertEquals(turn.copy(speaker = "A"), alignSpeakers(listOf(turn), disjoint).single())
     }
 
     @Test fun pcmUsesLittleEndianAcrossBlockBoundariesAndDropsOnlyAnIncompleteSample() {

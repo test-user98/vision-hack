@@ -129,10 +129,12 @@ private fun Library(state: Screen, actions: Actions) {
             item(key = "review-suggestion") {
                 val seconds = (suggestion.turn.endMs - suggestion.turn.startMs + 999) / 1_000
                 Panel(background = Mint) {
-                    Text("Did we hear this correctly?", style = Body, fontWeight = FontWeight.SemiBold)
+                    val isNote = suggestion.factId != null
+                    Text(if (isNote) "One note to check" else "Did we hear this correctly?",
+                        style = Body, fontWeight = FontWeight.SemiBold)
                     Text(suggestion.reason + " Check a ${seconds}-second clip.", style = Small)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(enabled = !state.busy, onClick = actions::openSuggestion) { Text("Review clip") }
+                        TextButton(enabled = !state.busy, onClick = actions::openSuggestion) { Text(if (isNote) "Review note" else "Review clip") }
                         TextButton(enabled = !state.busy, onClick = actions::dismissSuggestion) { Text("Skip") }
                     }
                 }

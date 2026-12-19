@@ -33,19 +33,31 @@ internal object ReviewPolicy {
     /** One optional short clip. Never prompt for an arbitrary clip just to collect a rating. */
     fun suggest(detail: Detail): ReviewSuggestion? {
         if (detail.meeting.stage !in setOf(Stage.READY, Stage.PARTIAL)) return null
-        val flagged = detail.facts.filter { it.review }.flatMap { it.evidence }.toSet()
+        val unresolved = detail.facts.filter {
+            it.review && it.id !in detail.confirmedFactIds && it.id !in detail.skippedFactIds
+        }
+        val flagged = unresolved.flatMap { it.evidence }.toSet()
         val candidates = detail.turns.filter { turn ->
             turn.text.isNotBlank() && turn.endMs - turn.startMs in 700L..12_000L &&
                 turn.id !in detail.feedback
         }
-        val turn = candidates.firstOrNull { it.id in flagged && it.overlap }
+        val forNote = candidates.firstOrNull { it.id in flagged && it.overlap }
             ?: candidates.firstOrNull { it.id in flagged }
-            ?: candidates.firstOrNull { it.overlap }
-            ?: candidates.firstOrNull { it.speaker == null }
+        if (forNote != null) {
+            val fact = unresolved.first { forNote.id in it.evidence }
+            val sources = detail.turns.filter { it.id in fact.evidence }
+            return ReviewSuggestion(detail.meeting.id, forNote, question(fact, sources), fact.id)
+        }
+        // Skipping a note does not mean its source words were rated.
+        val handled = detail.facts.filter {
+            it.id in detail.skippedFactIds || it.id in detail.confirmedFactIds
+        }.flatMapTo(mutableSetOf()) { it.evidence }
+        val clips = candidates.filterNot { it.id in handled }
+        val turn = clips.firstOrNull { it.overlap }
+            ?: clips.firstOrNull { it.speaker == null }
             ?: return null
         val reason = when {
             turn.overlap -> "Two voices may overlap."
-            turn.id in flagged -> "A note needs checking."
             else -> "The speaker is unclear."
         }
         return ReviewSuggestion(detail.meeting.id, turn, reason)

@@ -3,6 +3,7 @@ package dev.vision.meet.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
@@ -10,7 +11,8 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.vision.meet.Fact
 import dev.vision.meet.FactType
@@ -19,20 +21,36 @@ import dev.vision.meet.ReviewPolicy
 import dev.vision.meet.RunProfile
 import dev.vision.meet.Turn
 
+private const val MAX_NOTE_LENGTH = 2_000
+private const val MAX_ACTION_FIELD = 200
+// Request private input and keep the note visible while editing.
+private val noteKeyboard = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
+
 @Composable
 internal fun EditFact(
     original: Fact, names: Map<String, String>, evidence: List<Turn>,
+    disputed: Boolean, suggestedTurn: Long?,
     playingTurn: Long?, onPlay: (Long) -> Unit, stopPlayback: () -> Unit,
-    close: () -> Unit, reject: () -> Unit, save: (Fact) -> Unit,
+    close: () -> Unit, reject: (() -> Unit)?, save: (Fact) -> Unit,
 ) {
+    val creating = reject == null
     val ownerLabel = resolvedName(original.owner, names).orEmpty()
     var text by remember(original.id) { mutableStateOf(original.text) }
     var owner by remember(original.id) { mutableStateOf(ownerLabel) }
     var due by remember(original.id) { mutableStateOf(original.due.orEmpty()) }
-    var selectedSource by remember(original.id) { mutableStateOf(playingTurn) }
+    var selectedSource by remember(original.id) { mutableStateOf(playingTurn ?: suggestedTurn) }
     val action = original.type == FactType.ACTION
+    val review = original.review && !disputed
+    val changed = text.trim() != original.text.trim() || owner.trim() != ownerLabel.trim() ||
+        due.trim() != original.due.orEmpty().trim()
+    // Preserve an existing speaker link if its display name was left alone.
+    val assigned = if (owner.trim() == ownerLabel) original.owner else owner.trim().ifBlank { null }
+    val updated = original.copy(text = text.trim(), owner = assigned, due = due.trim().ifBlank { null }, review = false)
+    val longText = updated.text.length > MAX_NOTE_LENGTH
+    val longOwner = action && updated.owner.orEmpty().length > MAX_ACTION_FIELD
+    val longDue = action && updated.due.orEmpty().length > MAX_ACTION_FIELD
     var confirmRemoval by remember(original.id) { mutableStateOf(false) }
-    if (confirmRemoval) {
+    if (confirmRemoval && reject != null) {
         ConfirmAction(
             title = "Remove this item?",
             description = "This removes the item from your notes. The recording and transcript stay on this phone.",
@@ -45,64 +63,79 @@ internal fun EditFact(
     AlertDialog(
         onDismissRequest = close,
         title = {
-            Text(if (original.review) ReviewPolicy.question(original, evidence) else "Edit note", style = Subheading)
+            Text(when {
+                creating -> "New action"
+                disputed -> "Edit or remove this note"
+                review -> ReviewPolicy.question(original, evidence)
+                else -> "Edit note"
+            }, style = Subheading)
         },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (original.review) {
-                    ReviewSources(evidence, selectedSource, playingTurn) { id ->
-                        selectedSource = id
-                        onPlay(id)
-                    }
+                val remove = {
+                    stopPlayback()
+                    confirmRemoval = true
+                }
+                if (disputed) {
+                    Text("Correct the details below or remove the note. The original recording and transcript stay intact.", style = Small)
+                    TextButton(onClick = remove) { Text("Remove from notes", color = Coral) }
+                }
+                ReviewSources(evidence, selectedSource, playingTurn) { id ->
+                    selectedSource = id
+                    onPlay(id)
                 }
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
                     label = { Text(if (action) "Task" else "Note") },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("note-text"),
+                    keyboardOptions = noteKeyboard, isError = longText,
                     maxLines = 5,
                 )
+                if (longText) Text("Use up to $MAX_NOTE_LENGTH characters.", style = Small, color = Coral)
                 if (action) {
                     OutlinedTextField(
                         value = owner,
                         onValueChange = { owner = it },
-                        label = { Text("Owner") },
-                        supportingText = { Text("Leave blank to mark this task Open.") },
-                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(if (creating) "Owner (optional)" else "Owner") },
+                        supportingText = {
+                            Text(if (longOwner) "Use up to $MAX_ACTION_FIELD characters."
+                                else "Leave blank to mark this task Open.")
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("note-owner"),
+                        keyboardOptions = noteKeyboard, isError = longOwner,
                         singleLine = true,
                     )
                     OutlinedTextField(
                         value = due,
                         onValueChange = { due = it },
-                        label = { Text("Due date") },
-                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(if (creating) "Due date (optional)" else "Due date") },
+                        modifier = Modifier.fillMaxWidth().testTag("note-due"),
+                        keyboardOptions = noteKeyboard, isError = longDue,
                         singleLine = true,
                     )
+                    if (longDue) Text("Use up to $MAX_ACTION_FIELD characters.", style = Small, color = Coral)
                 }
-                Text("Your edits keep the original audio and transcript linked.", style = Small)
-                TextButton(onClick = {
-                    if (original.review) stopPlayback()
-                    confirmRemoval = true
-                }) {
-                    Text("Remove from notes", color = Coral)
+                if (creating) {
+                    Text("This action will link to the line and recording above.", style = Small)
+                } else if (!disputed) {
+                    Text("Your edits keep the original audio and transcript linked.", style = Small)
+                    TextButton(onClick = remove) { Text("Remove from notes", color = Coral) }
                 }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = text.isNotBlank(),
-                onClick = {
-                    // Preserve an existing speaker link if its display name was left alone.
-                    val assigned = if (owner.trim() == ownerLabel) original.owner else owner.trim().ifBlank { null }
-                    save(original.copy(
-                        text = text.trim(), owner = assigned,
-                        due = due.trim().ifBlank { null }, review = false,
-                    ))
-                },
-            ) { Text(if (original.review) "Confirm" else "Save changes") }
+                enabled = updated.text.isNotEmpty() && !longText && !longOwner && !longDue && (!disputed || changed),
+                onClick = { save(updated) },
+            ) { Text(when {
+                creating -> "Save action"
+                review -> "Confirm"
+                else -> "Save changes"
+            }) }
         },
         dismissButton = {
-            TextButton(onClick = close) { Text(if (original.review) "Decide later" else "Cancel") }
+            TextButton(onClick = close) { Text(if (review) "Decide later" else "Cancel") }
         },
     )
 }
@@ -116,7 +149,7 @@ private fun ReviewSources(evidence: List<Turn>, selected: Long?, playingTurn: Lo
     }
     Column {
         Text("Source · " + clock(source.startMs), style = Small, color = Spruce)
-        Text(source.text, style = Small, color = Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(source.text, style = Small, color = Ink)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             evidence.forEach { turn ->
                 val playing = playingTurn == turn.id
@@ -181,9 +214,10 @@ internal fun ConfirmRetry(close: () -> Unit, execute: (Int?) -> Unit) {
         title = { Text("Regenerate notes?", style = Subheading) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("A successful retry may replace edits and speaker names. The recording stays intact.", style = Body)
+                Text("Regenerating processes the entire recording again. It may replace your transcript, edits and speaker names. The audio stays intact.", style = Body)
+                Text("To correct one note, cancel and use Review or Edit on the note.", style = Small)
                 Text("How many people spoke?", style = Subheading)
-                Text("Choose the exact number for this retry. If unsure, keep Auto.", style = Small)
+                Text("If only two people spoke, choose 2. If unsure, keep Auto. This applies to this run only.", style = Small)
                 FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     (listOf<Int?>(null) + RunProfile.speakerCounts).forEach { option ->
                         FilterChip(

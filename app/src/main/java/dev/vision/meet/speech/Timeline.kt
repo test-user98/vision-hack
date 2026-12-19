@@ -44,25 +44,45 @@ internal fun timedTurn(
 
 internal data class SpeakerSpan(val startMs: Long, val endMs: Long, val speaker: Int)
 
-private data class Attribution(val speaker: Int?, val overlap: Boolean)
+private data class Attribution(
+    val speaker: Int? = null, val overlap: Boolean = false, val participants: Set<Int>? = null,
+)
 
+// Spans are sorted by start time. Every member of a group must share the
+// same minimum interval, even when the source contains more than two voices.
 private fun attribute(from: Long, to: Long, spans: List<SpeakerSpan>): Attribution {
-    val covering = spans.filter { it.startMs < to && it.endMs > from }
-    if (covering.isEmpty()) return Attribution(null, false)
+    if (to <= from) return Attribution()
+    val minimum = minOf(80L, (to - from + 1) / 2)
     val coverage = mutableMapOf<Int, Long>()
-    for ((i, span) in covering.withIndex()) {
+    val coveredUntil = mutableMapOf<Int, Long>()
+    val activeUntil = mutableMapOf<Int, Long>()
+    val participants = mutableSetOf<Int>()
+    var largestGroup = 0
+    for (span in spans) {
+        if (span.startMs >= to) break
+        if (span.endMs <= from) continue
         val start = maxOf(from, span.startMs)
         val end = minOf(to, span.endMs)
-        for (previous in 0 until i) {
-            val other = covering[previous]
-            if (other.speaker == span.speaker) continue
-            val concurrent = minOf(end, other.endMs) - maxOf(start, other.startMs)
-            // Tolerate very short boundary jitter, flag genuine simultaneous voices.
-            if (concurrent >= minOf(80L, (to - from + 1) / 2)) return Attribution(null, true)
+        // Overlapping detections of the same voice count once, including nested spans.
+        val uncoveredStart = maxOf(start, coveredUntil[span.speaker] ?: start)
+        if (end > uncoveredStart) {
+            coverage[span.speaker] = (coverage[span.speaker] ?: 0L) + (end - uncoveredStart)
+            coveredUntil[span.speaker] = end
         }
-        coverage[span.speaker] = (coverage[span.speaker] ?: 0L) + end - start
+        if (end - start < minimum) continue
+        activeUntil.entries.removeAll { it.value - start < minimum }
+        activeUntil[span.speaker] = maxOf(end, activeUntil[span.speaker] ?: end)
+        if (activeUntil.size > 1) {
+            participants.addAll(activeUntil.keys)
+            largestGroup = maxOf(largestGroup, activeUntil.size)
+        }
     }
-    val best = coverage.maxByOrNull { it.value } ?: return Attribution(null, false)
+    if (participants.isNotEmpty()) {
+        // A+B followed by B+C is not proof of A+B+C. Without a word
+        // boundary that separates them, only the overlap itself is certain.
+        return Attribution(overlap = true, participants = participants.takeIf { it.size == largestGroup })
+    }
+    val best = coverage.maxByOrNull { it.value } ?: return Attribution()
     // A brief interjection may carry the entire promise. Never assign it to the
     // longer speaker when a reliable word boundary for splitting is unavailable.
     val other = coverage.values.sum() - best.value
@@ -77,6 +97,10 @@ internal fun alignSpeakers(turns: List<Turn>, rawSpans: List<SpeakerSpan>): List
     val names = spans.map { it.speaker }.distinct().mapIndexed { i, voice ->
         voice to if (i < 26) ('A' + i).toString() else (i + 1).toString()
     }.toMap()
+    // Use the same first-appearance order as solo lines, independent of cluster IDs.
+    fun Attribution.labels() = participants?.let { group ->
+        names.filterKeys { it in group }.values.joinToString(",")
+    }
     val output = mutableListOf<Turn>()
     for (turn in turns) {
         val local = spans.filter { it.startMs < turn.endMs && it.endMs > turn.startMs }
@@ -85,11 +109,13 @@ internal fun alignSpeakers(turns: List<Turn>, rawSpans: List<SpeakerSpan>): List
         val timed = times.isNotEmpty() && times.size == words.size &&
             times.first() >= turn.startMs && times.last() < turn.endMs &&
             times.zipWithNext().all { (a, b) -> a <= b }
-        if (!timed || local.map { it.speaker }.distinct().size <= 1) {
+        // A pre-existing overlap flag applies to the entire turn. Keep it even
+        // if this pass cannot corroborate which voices were speaking together.
+        if (turn.overlap || !timed || local.map { it.speaker }.distinct().size <= 1) {
             val tag = attribute(turn.startMs, turn.endMs, local)
             output.add(turn.copy(
-                id = output.size + 1L, speaker = tag.speaker?.let { names[it] },
-                overlap = turn.overlap || tag.overlap,
+                id = output.size + 1L, speaker = if (turn.overlap) null else tag.speaker?.let { names[it] },
+                overlap = turn.overlap || tag.overlap, overlapVoices = tag.labels(),
             ))
             continue
         }
@@ -106,7 +132,8 @@ internal fun alignSpeakers(turns: List<Turn>, rawSpans: List<SpeakerSpan>): List
                 startMs = if (first == 0) turn.startMs else times[first],
                 endMs = times.getOrNull(until) ?: turn.endMs,
                 text = turn.text.substring(words[first], end).trimEnd(),
-                speaker = tag.speaker?.let { names[it] }, overlap = tag.overlap || turn.overlap,
+                speaker = tag.speaker?.let { names[it] }, overlap = tag.overlap,
+                overlapVoices = tag.labels(),
                 wordTimesMs = times.subList(first, until).toList(),
             ))
         }

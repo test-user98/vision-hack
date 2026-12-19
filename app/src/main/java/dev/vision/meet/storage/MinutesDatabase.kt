@@ -17,6 +17,8 @@ import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import androidx.room.Update
 import androidx.room.Upsert
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import dev.vision.meet.Fact
@@ -196,14 +198,22 @@ internal interface MinutesDao {
         "AND sourceTarget IS NOT NULL")
     suspend fun rejections(id: String): List<String>
 
+    @Query("SELECT DISTINCT target FROM feedback WHERE meetingId = :id AND kind = 'NOTE_SKIP'")
+    suspend fun skippedNotes(id: String): List<String>
+
     // seq is the insertion order even if the system clock changes between ratings.
     @Query("SELECT * FROM feedback WHERE seq IN (" +
         "SELECT MAX(seq) FROM feedback WHERE meetingId = :id AND kind IN (" +
         "'TRANSCRIPT_UP','TRANSCRIPT_DOWN','TRANSCRIPT_CORRECTED','TRANSCRIPT_SKIP') GROUP BY target)")
     suspend fun transcriptFeedback(id: String): List<FeedbackRow>
 
-    @Query("DELETE FROM traces WHERE meetingId = :id AND seq <= " +
-        "(SELECT seq FROM traces WHERE meetingId = :id ORDER BY seq DESC LIMIT 1 OFFSET 256)")
+    // Preserve one measurement per startup stage across a long meeting, even when
+    // periodic lag samples alone exceed the 256-event limit. Retries cannot fill the reserve.
+    @Query("DELETE FROM traces WHERE meetingId = :id AND seq IN (" +
+        "SELECT seq FROM traces WHERE meetingId = :id ORDER BY (seq IN (" +
+        "SELECT MAX(seq) FROM traces WHERE meetingId = :id AND event IN (" +
+        "'FIRST_AUDIO_MS','STT_LOAD_MS','STT_START_LAG_MS','FIRST_INPUT_MS','FIRST_TEXT_MS') " +
+        "GROUP BY event)) DESC, seq DESC LIMIT -1 OFFSET 256)")
     suspend fun trimTraces(id: String)
 
     @Query("SELECT * FROM traces WHERE meetingId = :id ORDER BY seq DESC LIMIT 256")
@@ -215,7 +225,7 @@ internal interface MinutesDao {
         SessionRow::class, TurnRow::class, FactRow::class, EvidenceRow::class,
         AliasRow::class, FeedbackRow::class, TraceRow::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 @TypeConverters(WordTimes::class)
@@ -223,6 +233,13 @@ internal abstract class MinutesDatabase : RoomDatabase() {
     abstract fun queries(): MinutesDao
 
     companion object {
+        private val migration1To2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Historical overlap flags have no participant evidence. Leave the new field null.
+                db.execSQL("ALTER TABLE turns ADD COLUMN overlapVoices TEXT")
+            }
+        }
+
         fun open(context: Context, name: String = "minutes.db"): MinutesDatabase {
             val factory = object : SupportSQLiteOpenHelper.Factory {
                 override fun create(configuration: SupportSQLiteOpenHelper.Configuration):
@@ -237,6 +254,7 @@ internal abstract class MinutesDatabase : RoomDatabase() {
                 }
             }
             return Room.databaseBuilder(context.applicationContext, MinutesDatabase::class.java, name)
+                .addMigrations(migration1To2)
                 .openHelperFactory(factory)
                 .build()
         }

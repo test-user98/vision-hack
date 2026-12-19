@@ -26,6 +26,29 @@ import dev.vision.meet.TranscriptVote
 private const val MAX_CORRECTION = 2_000
 
 @Composable
+internal fun RatingButtons(
+    target: String, up: Boolean, down: Boolean = false, enabled: Boolean = true,
+    onUp: () -> Unit, onDown: () -> Unit,
+) {
+    Row(Modifier.selectableGroup()) {
+        IconButton(
+            onClick = { if (!up) onUp() }, enabled = enabled,
+            modifier = Modifier.size(48.dp).semantics { selected = up },
+        ) {
+            Icon(if (up) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                "$target is accurate", tint = if (up) Spruce else Muted)
+        }
+        IconButton(
+            onClick = { if (!down) onDown() }, enabled = enabled,
+            modifier = Modifier.size(48.dp).semantics { selected = down },
+        ) {
+            Icon(if (down) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown,
+                "$target is inaccurate", tint = if (down) Coral else Muted)
+        }
+    }
+}
+
+@Composable
 internal fun TranscriptFeedbackBar(
     text: String, feedback: TranscriptFeedback?, last: Boolean, playing: Boolean,
     listen: () -> Unit, stop: () -> Unit, onRate: (TranscriptFeedback) -> Unit,
@@ -36,24 +59,11 @@ internal fun TranscriptFeedbackBar(
 
     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (!corrected) {
-            Row(Modifier.selectableGroup()) {
-                val up = feedback?.vote == TranscriptVote.UP
-                val down = feedback?.vote == TranscriptVote.DOWN
-                IconButton(
-                    onClick = { if (!up) onRate(TranscriptFeedback(TranscriptVote.UP)) },
-                    modifier = Modifier.size(48.dp).semantics { selected = up },
-                ) {
-                    Icon(if (up) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
-                        "Transcript is accurate", tint = if (up) Spruce else Muted)
-                }
-                IconButton(
-                    onClick = { if (!down) onRate(TranscriptFeedback(TranscriptVote.DOWN)) },
-                    modifier = Modifier.size(48.dp).semantics { selected = down },
-                ) {
-                    Icon(if (down) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown,
-                        "Transcript is inaccurate", tint = if (down) Coral else Muted)
-                }
-            }
+            RatingButtons(
+                "Transcript", up = feedback?.vote == TranscriptVote.UP, down = feedback?.vote == TranscriptVote.DOWN,
+                onUp = { onRate(TranscriptFeedback(TranscriptVote.UP)) },
+                onDown = { onRate(TranscriptFeedback(TranscriptVote.DOWN)) },
+            )
         }
         if (corrected || feedback?.vote == TranscriptVote.DOWN) {
             TextButton(onClick = { stop(); editing = true }, modifier = Modifier.heightIn(min = 48.dp)) {

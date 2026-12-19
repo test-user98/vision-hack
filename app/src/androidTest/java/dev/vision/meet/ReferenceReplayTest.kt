@@ -1,11 +1,17 @@
 package dev.vision.meet
 
 import android.os.Bundle
+import android.os.Debug
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
@@ -28,7 +34,10 @@ class ReferenceReplayTest {
             "insertions" to 0L, "ref_speakers" to 0L, "hyp_speakers" to 0L,
             "solo_ref_words" to 0L, "solo_deletions" to 0L,
             "overlap_ref_words" to 0L, "overlap_deletions" to 0L,
-            "recall" to 0L, "english" to 0L,
+            "recall" to 0L, "recall125" to 0L, "beam" to 0L, "whisper" to 0L, "turbo" to 0L,
+            "parakeet" to 0L, "trelis" to 0L, "english" to 0L,
+            "pss_samples" to 0L, "pss_mean_kb" to 0L, "pss_peak_kb" to 0L,
+            "empty_active_windows" to 0L,
         )
         for (row in 0..3) for (col in 0..5) output["speaker_$row$col"] = 0L
         try {
@@ -69,15 +78,29 @@ class ReferenceReplayTest {
                 require(word.length in 1..160 && word.isNotBlank())
                 Turn(index + 1L, start, end, word, label)
             }
-            val preset = args.getString("preset", "balanced")
-            require(preset == "balanced" || preset == "recall")
+            val preset = requireNotNull(args.getString("preset", "balanced"))
+            val alternatives = setOf("recall", "recall125", "beam", "whisper", "turbo", "parakeet", "trelis")
+            require(preset == "balanced" || preset in alternatives)
             val profile = RunProfile(preset, SpeechHint.parse(hint)).key
-            // Report the configuration parsed by the handset, not the caller's requested mode.
+            // Recall and Beam share a blank penalty. Echo the resolved preset independently.
             val resolved = RunProfile.parse(profile)
-            output["recall"] = if (resolved.blankPenalty == 1f) 1L else 0L
+            check(resolved.preset == preset && resolved.hint.code == hint)
+            val expectedPenalty = when (resolved.preset) {
+                "recall", "beam" -> 1f
+                "recall125" -> 1.25f
+                else -> 0f
+            }
+            check(resolved.blankPenalty == expectedPenalty)
+            for (name in alternatives) {
+                output[name] = if (resolved.preset == name) 1L else 0L
+            }
             output["english"] = if (resolved.hint == SpeechHint.ENGLISH) 1L else 0L
             val models = Models.create(context, profile)
-            check(models.speech.available() && models.speakers.available())
+            // Count misses against the full reference. A wholly empty decode still fails.
+            val speech = Models.speechFor(File(context.noBackupFilesDir, "models"), resolved) {
+                output["empty_active_windows"] = output.getValue("empty_active_windows") + 1L
+            }
+            check(speech.available() && models.speakers.available())
             val recognised = mutableListOf<Turn>()
             var asr = 0L
             var labels = 0L
@@ -86,7 +109,7 @@ class ReferenceReplayTest {
                 override fun available() = false
                 override suspend fun generate(turns: List<Turn>, startedAt: Long): List<Fact> = error("Disabled")
             }
-            val pipeline = Pipeline(models.speech, models.speakers, skipNotes, SystemClock::elapsedRealtime) { event ->
+            val pipeline = Pipeline(speech, models.speakers, skipNotes, SystemClock::elapsedRealtime) { event ->
                 when (event.kind) {
                     Update.Kind.LABEL -> recognised.add(requireNotNull(event.turn))
                     Update.Kind.TRACE -> when (event.text) {
@@ -97,11 +120,39 @@ class ReferenceReplayTest {
                     else -> Unit
                 }
             }
-            runBlocking { withTimeout(duration + 150_000) { pipeline.run(pcm, 0L) { true } } }
+            // This process only, during ASR and voice matching. Sampling can miss short peaks.
+            var sum = 0L
+            var peak = 0L
+            var samples = 0L
+            runBlocking {
+                val sampler = launch(Dispatchers.IO) {
+                    while (isActive) {
+                        val pss = Debug.getPss()
+                        if (pss > 0) {
+                            sum += pss
+                            peak = maxOf(peak, pss)
+                            samples++
+                        }
+                        delay(500)
+                    }
+                }
+                try {
+                    val replayBudget = duration * (if (preset == "trelis") 3L else 1L)
+                    withTimeout(replayBudget + 150_000) { pipeline.run(pcm, 0L) { true } }
+                } finally {
+                    sampler.cancelAndJoin()
+                }
+            }
+            output["pss_samples"] = samples
+            output["pss_peak_kb"] = peak
+            output["pss_mean_kb"] = if (samples > 0) (sum + samples / 2) / samples else 0L
             check(asr > 0 && labels > 0 && recognised.isNotEmpty())
             val scores = if (transcript == null) ReferenceScore.score(reference, recognised)
                 else ReferenceScore.transcriptOnly(transcript, recognised)
-            check(scores.keys == output.keys - setOf("ok", "duration_ms", "asr_ms", "diarization_ms", "recall", "english"))
+            check(scores.keys == output.keys - alternatives - setOf(
+                "ok", "duration_ms", "asr_ms", "diarization_ms", "english",
+                "pss_samples", "pss_peak_kb", "pss_mean_kb", "empty_active_windows",
+            ))
             output.putAll(scores)
             output["asr_ms"] = asr
             output["diarization_ms"] = labels

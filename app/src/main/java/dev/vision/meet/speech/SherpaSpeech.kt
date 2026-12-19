@@ -22,7 +22,7 @@ internal fun canResetEndpoint(finishing: Boolean, decodedMs: Long, recordedMs: L
 
 class SherpaSpeech(
     root: File, fast: Boolean = false, private val hint: SpeechHint = SpeechHint.MIXED,
-    private val blankPenalty: Float = 0f,
+    private val blankPenalty: Float = 0f, private val beam: Boolean = false,
 ) : SpeechEngine {
     // A profile pins the encoder, its byte length and the sample-clock advance
     // together. Both exports share the original decoder, joiner and vocabulary.
@@ -39,23 +39,26 @@ class SherpaSpeech(
         decoder.length() == 14_978_075L && joiner.length() == 9_504_438L &&
         tokens.length() == 131_440L
 
+    internal fun config() = OnlineRecognizerConfig(
+        decodingMethod = if (beam) "modified_beam_search" else "greedy_search",
+        maxActivePaths = 4,
+        blankPenalty = blankPenalty,
+        modelConfig = OnlineModelConfig(
+            transducer = OnlineTransducerModelConfig(
+                encoder = encoder.path, decoder = decoder.path, joiner = joiner.path,
+            ),
+            tokens = tokens.path, numThreads = 3,
+        ),
+        endpointConfig = EndpointConfig(
+            rule1 = EndpointRule(false, 2.4f, 0f),
+            rule2 = EndpointRule(true, 0.9f, 0f),
+            rule3 = EndpointRule(false, 0f, 15f),
+        ),
+    )
+
     override fun start(onPartial: (String) -> Unit, onTurn: (Turn) -> Unit): StreamingSpeech {
         check(available()) { "Speech model files missing or incomplete" }
-        val config = OnlineRecognizerConfig(
-            blankPenalty = blankPenalty,
-            modelConfig = OnlineModelConfig(
-                transducer = OnlineTransducerModelConfig(
-                    encoder = encoder.path, decoder = decoder.path, joiner = joiner.path,
-                ),
-                tokens = tokens.path, numThreads = 3,
-            ),
-            endpointConfig = EndpointConfig(
-                rule1 = EndpointRule(false, 2.4f, 0f),
-                rule2 = EndpointRule(true, 0.9f, 0f),
-                rule3 = EndpointRule(false, 0f, 15f),
-            ),
-        )
-        val recognizer = OnlineRecognizer(config = config)
+        val recognizer = OnlineRecognizer(config = config())
         try {
             val stream = recognizer.createStream()
             try {

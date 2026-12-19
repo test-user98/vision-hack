@@ -1,6 +1,10 @@
 package dev.vision.meet
 
 import dev.vision.meet.speech.canResetEndpoint
+import dev.vision.meet.speech.ParakeetSpeech
+import dev.vision.meet.speech.SherpaSpeech
+import dev.vision.meet.speech.WhisperSpeech
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -26,7 +30,43 @@ class RunProfileTest {
         }
     }
 
-    @Test fun onlyExplicitRecallRunsAndRetriesApplyTheBlankPenalty() {
+    @Test fun experimentalRecognisersStayOutOfLiveSettingsAndCannotFallBackToBaseline() {
+        val root = File("absent-pack")
+        assertEquals(setOf("balanced", "cpu", "recall", "fast"), RunProfile.livePresets)
+        for (name in listOf("whisper", "turbo", "parakeet", "trelis")) {
+            val run = RunProfile.parse(name)
+            assertEquals(name, run.key)
+            val engine = Models.speechFor(root, run)
+            assertFalse(engine.available())
+            if (name == "parakeet") assertTrue(engine is ParakeetSpeech)
+            else {
+                val config = (engine as WhisperSpeech).config()
+                val prefix = mapOf("turbo" to "turbo-", "whisper" to "small-", "trelis" to "").getValue(name)
+                assertTrue(config.modelConfig.whisper.encoder.endsWith("/$name/" + prefix + "encoder.int8.onnx"))
+                assertEquals(name == "turbo", config.modelConfig.whisper.enableTokenTimestamps)
+            }
+        }
+    }
+
+    @Test fun beamComparisonChangesSearchOnly() {
+        fun config(preset: String) =
+            (Models.speechFor(File("."), RunProfile.parse(preset)) as SherpaSpeech).config()
+        val control = config("recall")
+        val trial = config("beam")
+        assertEquals("greedy_search", control.decodingMethod)
+        assertEquals("modified_beam_search", trial.decodingMethod)
+        assertEquals(4, trial.maxActivePaths)
+        assertEquals(control.modelConfig.transducer.encoder, trial.modelConfig.transducer.encoder)
+        assertEquals(control.blankPenalty, trial.blankPenalty, 0f)
+        assertEquals(1f, trial.blankPenalty, 0f)
+        val sensitive = config("recall125")
+        assertEquals(1.25f, sensitive.blankPenalty, 0f)
+        assertEquals(control.decodingMethod, sensitive.decodingMethod)
+        assertEquals(control.modelConfig.transducer.encoder, sensitive.modelConfig.transducer.encoder)
+        assertEquals(0f, config("balanced").blankPenalty, 0f)
+    }
+
+    @Test fun onlyExplicitRecallRunsAndBeamTrialsApplyTheBlankPenalty() {
         for (key in listOf("cpu", "fast/en", "balanced", "unknown", "balanced/recall")) {
             assertEquals(0f, RunProfile.parse(key).blankPenalty, 0f)
         }

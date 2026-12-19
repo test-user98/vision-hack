@@ -8,6 +8,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 
 /** Each callback crosses the binder one utterance or fact at a time. Audio never crosses it. */
@@ -43,16 +44,26 @@ internal class Pipeline(
         val words = mutableListOf<Turn>()
         val started = now()
         val replay = sealed()
+        val startup = if (replay) null else CaptionStart()
         try {
             speech.start(
-                onPartial = { if (!replay) emit(Update(Update.Kind.PARTIAL, it)) },
+                onPartial = { text ->
+                    if (startup != null) {
+                        emit(Update(Update.Kind.PARTIAL, text))
+                        startup.firstText(text)
+                    }
+                },
                 onTurn = { turn ->
                     words.add(turn)
                     emit(Update(Update.Kind.TURN, turn = turn))
+                    startup?.firstText(turn.text)
                 }
             ).use { decoder ->
-                metric("STT_LOAD_MS", started)
-                feed(file, decoder, sealed)
+                val loadMs = now() - started
+                val queuedMs = if (startup != null) file.length() / 32L else null
+                emit(Update(Update.Kind.TRACE, "STT_LOAD_MS", loadMs))
+                if (queuedMs != null) emit(Update(Update.Kind.TRACE, "STT_START_LAG_MS", queuedMs))
+                feed(file, decoder, sealed, startup)
                 decoder.finish()
             }
             if (replay) metric("STT_REPLAY_MS", started)
@@ -80,7 +91,7 @@ internal class Pipeline(
             val ids = turns.associateBy(Turn::id)
             require(facts.distinctBy(Fact::id).size == facts.size)
             require(facts.all { it.evidence.isNotEmpty() && it.evidence.all(ids::containsKey) })
-            if (facts.isEmpty()) warn("NOTES_FAILED", "No supported notes found. Review the transcript.")
+            if (facts.isEmpty()) emit(Update(Update.Kind.TRACE, "NO_SUPPORTED_NOTES"))
             facts.forEach { fact ->
                 val check = ReviewPolicy.check(fact, fact.evidence.map(ids::getValue))
                 if (check != null) emit(Update(Update.Kind.TRACE, "REVIEW_${check.name}"))
@@ -116,9 +127,33 @@ internal class Pipeline(
         return turns
     }
 
-    private suspend fun feed(file: File, decoder: StreamingSpeech, sealed: () -> Boolean) {
+    // Position supplied to the decoder, including its lookahead. Never a word timestamp.
+    private inner class CaptionStart {
+        var submittedBytes = 0L
+        var waiting = true
+            private set
+
+        fun firstText(text: String) {
+            if (waiting && text.isNotBlank()) {
+                waiting = false
+                emit(Update(Update.Kind.TRACE, "FIRST_INPUT_MS", submittedBytes / 32L))
+            }
+        }
+    }
+
+    private suspend fun feed(
+        file: File, decoder: StreamingSpeech, sealed: () -> Boolean, startup: CaptionStart?
+    ) {
+        // A warm service may win the race with the microphone creating the live file.
+        // Never create the recording here. A missing sealed file still fails immediately.
+        if (startup != null && !file.exists()) {
+            withTimeoutOrNull(2_000) {
+                while (!sealed() && !file.exists()) delay(20)
+            }
+        }
         val block = ByteArray(3200)
         val buffer = ByteBuffer.wrap(block).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val fastUntil = now() + 2_000
         var nextLagCheck = now() + 5_000
         RandomAccessFile(file, "r").use { source ->
             while (true) {
@@ -128,7 +163,8 @@ internal class Pipeline(
                 val pending = (source.length() - source.filePointer) and -2L
                 if (pending <= 0) {
                     if (terminal) break
-                    delay(35)
+                    // Match the writer's 20 ms cadence only while awaiting the first caption.
+                    delay(if (startup?.waiting == true && now() < fastUntil) 20L else 35L)
                     continue
                 }
                 val bytes = minOf(block.size.toLong(), pending).toInt()
@@ -136,6 +172,7 @@ internal class Pipeline(
                 val samples = ShortArray(bytes / 2)
                 buffer.position(0)
                 buffer.get(samples)
+                if (startup != null) startup.submittedBytes += bytes
                 decoder.accept(samples)
                 if (!terminal && now() >= nextLagCheck) {
                     emit(Update(Update.Kind.TRACE, "STT_LAG_MS", (source.length() - source.filePointer) / 32))

@@ -168,7 +168,14 @@ class RoomStoreTest {
 
     @Test fun diagnosticsAreBoundedAndAllowlisted() = runBlocking {
         store.save(meeting)
+        store.trace(meeting.id, "STT_LOAD_MS", 750)
+        store.trace(meeting.id, "STT_LOAD_MS", 620)
+        store.trace(meeting.id, "FIRST_TEXT_MS", 1400)
         repeat(260) { store.trace(meeting.id, "AUDIO_CHECKPOINT_MS", it.toLong()) }
+        val kept = db.queries().traces(meeting.id)
+        assertEquals(620L, kept.single { it.event == "STT_LOAD_MS" }.value)
+        assertEquals(1400L, kept.single { it.event == "FIRST_TEXT_MS" }.value)
+        assertEquals(259L, kept.first().value)
         store.trace(meeting.id, "A sensitive transcript")
         store.trace(meeting.id, "NOTES_MS", 918)
         val diagnostics = store.diagnostics(meeting.id)
@@ -355,4 +362,74 @@ class RoomStoreTest {
     private fun count(table: String): Int = db.openHelper.readableDatabase
         .query("SELECT COUNT(*) FROM $table WHERE meetingId = 'first'")
         .use { rows -> rows.moveToFirst(); rows.getInt(0) }
+
+    @Test fun unsupportedLegacyNotesCanBeReviewedWithoutRetrying() = runBlocking {
+        val warning = "Some claims could not be verified. Kept the previous transcript and notes."
+        val ready = meeting.copy(stage = Stage.READY)
+        val topic = Fact(1, FactType.POINT, "The discussion covered recruitment costs.", listOf(1))
+        store.save(meeting.copy(stage = Stage.PARTIAL, message = warning))
+        store.result(meeting.id, turns, listOf(topic))
+        val prior = store.get(meeting.id)!!
+        assertEquals(ready, prior.meeting)
+        assertEquals(ready, store.recent().single())
+        assertEquals(topic.copy(review = true), prior.facts.single())
+        repeat(2) { store.skipNoteReview(meeting.id, topic.id) }
+        assertEquals(1, count("feedback"))
+        assertEquals(setOf(topic.id), store.get(meeting.id)!!.skippedFactIds)
+        assertTrue(store.get(meeting.id)!!.feedback.isEmpty())
+        store.result(meeting.id, turns, prior.facts, ready)
+        assertEquals(setOf(topic.id), store.get(meeting.id)!!.skippedFactIds)
+        store.result(meeting.id, turns, listOf(topic))
+        store.reject(meeting.id, prior.facts.single())
+        store.result(meeting.id, turns, listOf(topic))
+        assertTrue(store.get(meeting.id)!!.facts.isEmpty())
+        val replacement = topic.copy(text = "The date is Tuesday.", evidence = listOf(2))
+        store.result(meeting.id, turns, listOf(replacement))
+        store.correct(meeting.id, replacement)
+        val saved = store.get(meeting.id)!!
+        assertEquals(setOf(topic.id), saved.confirmedFactIds)
+        assertEquals(replacement, saved.facts.single())
+        assertEquals(turns, saved.turns)
+    }
+
+    @Test fun manualActionRetainsItsEvidenceThroughRetriesAndDoesNotDuplicate() = runBlocking {
+        val ready = meeting.copy(stage = Stage.READY)
+        store.save(ready)
+        store.result(meeting.id, turns, emptyList())
+        val first = turns.first()
+        val task = Fact(0, FactType.ACTION, "Email all attendees", listOf(first.id))
+        assertTrue(runCatching { store.addAction(meeting.id, first.copy(text = "stale"), task) }.isFailure)
+        assertTrue(runCatching { store.addAction(meeting.id, first, task.copy(evidence = listOf(2))) }.isFailure)
+        store.result(meeting.id, turns, listOf(task.copy(id = 3, review = true)))
+        repeat(2) { store.addAction(meeting.id, first, task) }
+        val added = store.get(meeting.id)!!
+        val saved = added.facts.single()
+        assertTrue(saved.id < 0)
+        assertTrue(saved.id in added.confirmedFactIds)
+        assertNull(saved.owner)
+        assertNull(saved.due)
+        assertEquals(1, count("feedback"))
+        val edited = saved.copy(due = "Tuesday", owner = "Priya")
+        store.correct(meeting.id, edited)
+        val newTurns = turns.map { it.copy(id = it.id + 100) }
+        val automatic = task.copy(id = 4, evidence = listOf(101), owner = "Speaker A")
+        store.result(meeting.id, newTurns, listOf(automatic), ready)
+        val replayed = store.get(meeting.id)!!
+        assertEquals(edited.copy(evidence = listOf(101)), replayed.facts.single())
+        assertEquals(1, count("evidence"))
+        for (ambiguous in listOf(
+            listOf(automatic, automatic.copy(id = 5, owner = "Speaker B")),
+            listOf(automatic.copy(evidence = listOf(101, 102))),
+        )) {
+            val retry = runCatching { store.result(meeting.id, newTurns, ambiguous, ready) }
+            assertTrue(retry.exceptionOrNull() is dev.vision.meet.RetainPreviousResult)
+            assertEquals(replayed, store.get(meeting.id))
+        }
+        val missing = runCatching { store.result(meeting.id, newTurns.drop(1), emptyList(), ready) }
+        assertTrue(missing.exceptionOrNull() is dev.vision.meet.RetainPreviousResult)
+        assertEquals(replayed, store.get(meeting.id))
+        store.reject(meeting.id, replayed.facts.single())
+        assertEquals(0, count("evidence"))
+        assertEquals(newTurns, store.get(meeting.id)!!.turns)
+    }
 }

@@ -65,11 +65,17 @@ internal class MeetingRun(private val context: Context, private val hub: Control
             saved = true
             if (recorder != null) {
                 val requestedStop = requireNotNull(stop)
-                waitingForTextSince = SystemClock.elapsedRealtime()
-                withContext(Dispatchers.IO) {
+                val requestedAt = SystemClock.elapsedRealtime()
+                waitingForTextSince = requestedAt
+                val opening = async(Dispatchers.IO) {
                     recorder.start(
                         file,
-                        onAudio = { count.addAndGet(it.size.toLong()) },
+                        onAudio = { samples ->
+                            if (count.getAndAdd(samples.size.toLong()) == 0L) {
+                                val elapsed = SystemClock.elapsedRealtime() - requestedAt
+                                this@supervisorScope.launch { trace(id, "FIRST_AUDIO_MS", elapsed) }
+                            }
+                        },
                         onLevel = { level -> hub.change { it.copy(level = level) } },
                         onEvent = { message, fatal ->
                             if (fatal) requestedStop.complete(Unit)
@@ -83,10 +89,14 @@ internal class MeetingRun(private val context: Context, private val hub: Control
                         }
                     )
                 }
+                // Start the isolated decoder while Android opens the microphone. Recording
+                // never waits for the model and a failed bind still leaves capture running.
+                client.connect()
+                opening.await()
             } else {
                 check(file.length() > 1)
+                client.connect()
             }
-            client.connect()
             val incoming = async {
                 try {
                     for (event in client.updates) receive(id, live, event)
@@ -193,10 +203,9 @@ internal class MeetingRun(private val context: Context, private val hub: Control
 
     private suspend fun receive(id: String, live: Boolean, event: Update) {
         when (event.kind) {
-            Update.Kind.TRACE -> {
-                trace(id, event.text, event.value)
-                if (event.text == "VALIDATION_FAILED") warnings += "Some claims could not be verified."
-            }
+            // A rejected draft is a completed evidence check. Only operational
+            // warnings and interrupted runs need the retry affordance.
+            Update.Kind.TRACE -> trace(id, event.text, event.value)
             Update.Kind.PARTIAL -> if (live) {
                 hub.change { it.copy(partial = event.text) }
                 if (event.text.isNotBlank()) firstText(id)
@@ -239,17 +248,23 @@ internal class MeetingRun(private val context: Context, private val hub: Control
         val confirmed = if (complete) notes.toList() else emptyList()
         if (turns.isEmpty() && warnings.isEmpty()) warnings += "No clear speech was detected."
         val keepPrior = keepExistingResult(previous, complete, labelled, confirmed, warnings.isNotEmpty())
-        if (keepPrior) warnings += "Kept the previous transcript and notes."
         if (audioProblem) warnings += "Check the affected part of the recording."
-        val saved = (if (keepPrior) requireNotNull(previous).meeting else meeting).copy(
-            stage = if (warnings.isEmpty() && complete) Stage.READY else Stage.PARTIAL,
-            durationMs = meeting.durationMs, message = warnings.joinToString(" ").ifEmpty { null }
-        )
+        val saved = finishState(meeting, previous, keepPrior, complete, warnings)
         withContext(NonCancellable) {
-            if (keepPrior || turns.isEmpty()) store.save(saved)
-            else store.result(id, turns, confirmed, finalState = saved)
+            var retainedPrior = keepPrior
+            var committed = saved
+            try {
+                if (keepPrior || turns.isEmpty()) store.save(saved)
+                else store.result(id, turns, confirmed, finalState = saved)
+            } catch (rollback: RetainPreviousResult) {
+                if (previous == null) throw rollback
+                retainedPrior = true
+                committed = finishState(meeting, previous, true, complete, warnings)
+                store.save(committed)
+            }
+            if (retainedPrior) trace(id, "RETRY_RETAINED")
             // A retry can preserve corrections or suppress rejected claims. Count the saved outcome.
-            val retained = if (keepPrior) previous?.turns.orEmpty() else turns
+            val retained = if (retainedPrior) previous?.turns.orEmpty() else turns
             trace(id, "TURN_COUNT", retained.size.toLong())
             trace(id, "OVERLAP_COUNT", retained.count { it.overlap }.toLong())
             trace(id, "UNASSIGNED_COUNT", retained.count { it.speaker == null && !it.overlap }.toLong())
@@ -257,9 +272,12 @@ internal class MeetingRun(private val context: Context, private val hub: Control
             // A display refresh failure must not overwrite the successfully committed result.
             try {
                 hub.show(id)
+                if (retainedPrior && complete && warnings.isEmpty()) {
+                    hub.notice("The new result was less certain. Your earlier notes are still here.")
+                }
             } catch (_: Exception) {
                 hub.change { state ->
-                    val recent = (state.recent.filterNot { it.id == id } + saved)
+                    val recent = (state.recent.filterNot { it.id == id } + committed)
                         .sortedByDescending { it.startedAt }
                     state.copy(current = null, recent = recent, busy = false, level = 0f,
                         partial = "", diagnostics = emptyList(),

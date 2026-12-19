@@ -64,4 +64,14 @@ class ReviewPolicyTest {
         }
         assertNull(ReviewPolicy.suggest(detail.copy(turns = listOf(clear.copy(overlap = true, endMs = 16000)))))
     }
+
+    @Test fun aNotePromptCarriesItsOwnIdentityAndRespectsConfirmedAndSkippedNotes() {
+        val clip = voice.copy(endMs = 2400, overlap = true)
+        val detail = Detail(Meeting("demo", "Example", 100L, 8000, Stage.READY),
+            listOf(clip), listOf(task.copy(review = true)))
+        assertEquals(task.id, ReviewPolicy.suggest(detail)?.factId)
+        assertEquals(clip, ReviewPolicy.suggest(detail)?.turn)
+        assertNull(ReviewPolicy.suggest(detail.copy(skippedFactIds = setOf(task.id))))
+        assertNull(ReviewPolicy.suggest(detail.copy(confirmedFactIds = setOf(task.id))))
+    }
 }

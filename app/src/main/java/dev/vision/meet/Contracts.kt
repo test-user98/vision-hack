@@ -8,7 +8,9 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class Turn(
     val id: Long, val startMs: Long, val endMs: Long, val text: String,
-    val speaker: String? = null, val overlap: Boolean = false, val wordTimesMs: List<Long> = emptyList()
+    val speaker: String? = null, val overlap: Boolean = false, val wordTimesMs: List<Long> = emptyList(),
+    // Acoustic participants only. An overlapping line still has no individual owner.
+    val overlapVoices: String? = null
 )
 enum class FactType { POINT, DECISION, ACTION }
 @Serializable
@@ -29,7 +31,12 @@ enum class SpeechHint(val code: String) {
 internal data class RunProfile(val preset: String, val hint: SpeechHint, val speakerCount: Int? = null) {
     init { require(speakerCount == null || speakerCount in speakerCounts) }
 
-    val blankPenalty get() = if (preset == "recall") 1f else 0f
+    // Compare decoder search with Distant voices while keeping sensitivity constant.
+    val blankPenalty get() = when (preset) {
+        "recall", "beam" -> 1f
+        "recall125" -> 1.25f
+        else -> 0f
+    }
 
     val key get() = buildString {
         append(preset)
@@ -38,7 +45,8 @@ internal data class RunProfile(val preset: String, val hint: SpeechHint, val spe
     }
 
     companion object {
-        val presets = setOf("balanced", "cpu", "fast", "recall")
+        val livePresets = setOf("balanced", "cpu", "fast", "recall")
+        val presets = livePresets + setOf("beam", "recall125", "whisper", "turbo", "parakeet", "trelis")
         val speakerCounts = 2..6
 
         fun parse(key: String): RunProfile {
@@ -60,12 +68,16 @@ data class Meeting(
 )
 enum class TranscriptVote { UP, DOWN, CORRECTED, SKIP }
 data class TranscriptFeedback(val vote: TranscriptVote, val correction: String? = null)
-data class ReviewSuggestion(val meetingId: String, val turn: Turn, val reason: String)
+data class ReviewSuggestion(
+    val meetingId: String, val turn: Turn, val reason: String, val factId: Long? = null
+)
 
 data class Detail(
     val meeting: Meeting, val turns: List<Turn>, val facts: List<Fact>,
     val names: Map<String, String> = emptyMap(),
-    val feedback: Map<Long, TranscriptFeedback> = emptyMap()
+    val feedback: Map<Long, TranscriptFeedback> = emptyMap(),
+    val confirmedFactIds: Set<Long> = emptySet(),
+    val skippedFactIds: Set<Long> = emptySet()
 )
 data class Event(val title: String, val start: Long, val end: Long)
 
@@ -102,8 +114,10 @@ interface MeetingStore {
     suspend fun append(id: String, turn: Turn)
     suspend fun result(id: String, turns: List<Turn>, facts: List<Fact>, finalState: Meeting? = null)
     suspend fun rateTurn(id: String, turn: Turn, feedback: TranscriptFeedback)
+    suspend fun skipNoteReview(id: String, factId: Long)
     suspend fun reject(id: String, fact: Fact)
     suspend fun correct(id: String, fact: Fact)
+    suspend fun addAction(id: String, turn: Turn, fact: Fact)
     suspend fun rename(id: String, speaker: String, name: String)
     suspend fun delete(id: String)
     suspend fun trace(id: String, event: String, value: Long = 0L)
@@ -117,7 +131,8 @@ data class Screen(
     val models: Map<String, Boolean> = emptyMap(), val profile: String = "balanced",
     val playingTurn: Long? = null, val diagnostics: List<String> = emptyList(), val busy: Boolean = false,
     val suggestion: ReviewSuggestion? = null, val reviewTurnId: Long? = null,
-    val fastInstalled: Boolean = false, val speechHint: SpeechHint = SpeechHint.MIXED
+    val fastInstalled: Boolean = false, val speechHint: SpeechHint = SpeechHint.MIXED,
+    val reviewFactId: Long? = null
 )
 interface Actions {
     fun record(title: String? = null)
@@ -136,6 +151,7 @@ interface Actions {
     fun rename(speaker: String, name: String)
     fun reject(fact: Fact)
     fun correct(fact: Fact)
+    fun addAction(turn: Turn, fact: Fact)
     fun delete()
     fun profile(value: String)
     fun hint(value: SpeechHint)
