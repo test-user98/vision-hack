@@ -19,6 +19,14 @@ ERRORS = ("IllegalStateException", "NoSuchMethodError", "NoClassDefFoundError", 
           "ComposeNotIdleException", "InitializationError", "ActivityNotFoundError", "NoSuchElementException")
 NO_COMPOSE = 20
 NOT_RESUMED = 21
+CAUSES = ("NoSuchMethodException", "NoSuchFieldException", "InvocationTargetException",
+          "IllegalAccessException", "ExceptionInInitializerError", "LinkageError", "VerifyError",
+          "ClassCastException", "TimeoutCancellationException")
+FRAMES = ("InputManagerEventInjectionStrategy", "Interrogator", "InstrumentationActivityInvoker",
+          "MonitoringInstrumentation", "ActivityScenario", "AndroidComposeTestRule", "UiControllerImpl",
+          "EspressoLink", "TestLooperManagerCompat", "AndroidComposeUiTestEnvironment",
+          "MessageQueue", "Espresso", "ComposeRootRegistry", "AndroidJUnit4ClassRunner",
+          "Instrumentation", "TestCoroutineScheduler", "InstrumentationRegistry", "ActivityThread")
 
 
 def command():
@@ -44,9 +52,11 @@ def command():
         r"s/^.*[Aa]ctivity.*(not [Rr][Ee][Ss][Uu][Mm][Ee][Dd]|never becomes requested state.*RESUMED|"
         rf"wasn't resumed).*$/E{NOT_RESUMED}/p",
     ])
-    for n, error in enumerate(ERRORS, 1):
+    for n, error in [*enumerate(ERRORS, 1), *enumerate(CAUSES, NOT_RESUMED + 1)]:
         rules.append(r"s/^(INSTRUMENTATION_STATUS: stack=|[[:space:]]*Caused by: )"
                      r"([a-zA-Z0-9_$.]+[.])?" + error + f"(:.*)?$/E{n}/p")
+    for n, frame in enumerate(FRAMES, 1):
+        rules.append(r"s/^[[:space:]]*at [a-zA-Z0-9_$.]+[.]" + frame + r"([$.].*)$/F" + str(n) + "/p")
     classes = ",".join("dev.vision.meet." + name for name in CLASSES)
     runner = f"am instrument -w -r -e class {classes} {rehearse.RUNNER}"
     return runner + " 2>/dev/null | sed -n -E " + shlex.quote("\n".join(rules)) + " 2>/dev/null", expected
@@ -57,9 +67,9 @@ def check(phone):
     rehearse.idle(phone)
     rows = rehearse.run_test(phone, cmd, 180).splitlines()
     passed = set()
-    failures = starts = c = m = error = line = 0
+    failures = starts = c = m = error = line = frame = 0
     for row in rows:
-        if not re.fullmatch(r"[CMEL][0-9]{1,4}|[SR]-?[0-9]", row):
+        if not re.fullmatch(r"[CMELF][0-9]{1,4}|[SR]-?[0-9]", row):
             raise rehearse.Refused("Invalid synthetic test response.")
         tag, value = row[0], int(row[1:])
         if tag == "C":
@@ -67,8 +77,11 @@ def check(phone):
         elif tag == "M":
             m = value
         elif tag == "E":
-            if value in (NO_COMPOSE, NOT_RESUMED) or (1 <= value <= len(ERRORS) and error <= len(ERRORS)):
+            if value in (NO_COMPOSE, NOT_RESUMED) or (
+                    1 <= value <= NOT_RESUMED + len(CAUSES) and error not in (NO_COMPOSE, NOT_RESUMED)):
                 error = value
+        elif tag == "F" and 1 <= value <= len(FRAMES) and not frame:
+            frame = value
         elif tag == "L" and not line:
             line = value
         elif tag == "S" and value == 1:
@@ -80,8 +93,8 @@ def check(phone):
             else:
                 failures += 1
                 print(json.dumps(dict(test_class=c, test_method=m, status=value,
-                                      error_code=error, test_line=line)), flush=True)
-            c = m = error = line = 0
+                                      error_code=error, test_line=line, frame_code=frame)), flush=True)
+            c = m = error = line = frame = 0
     ok = passed == expected and not failures and starts == len(expected) and rows[-1:] == ["R-1"]
     print(json.dumps(dict(synthetic_started=starts, synthetic_passed=len(passed),
                           synthetic_failed=failures, synthetic_ok=int(ok))), flush=True)
