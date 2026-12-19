@@ -8,6 +8,8 @@ import dev.vision.meet.Fact
 import dev.vision.meet.FactType
 import dev.vision.meet.Meeting
 import dev.vision.meet.Stage
+import dev.vision.meet.TranscriptFeedback
+import dev.vision.meet.TranscriptVote
 import dev.vision.meet.Turn
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -55,6 +57,44 @@ class RoomStoreTest {
         assertEquals(turns, detail.turns)
         assertEquals(action, detail.facts.single())
         assertEquals(1_420L, detail.meeting.durationMs)
+
+        val pending = action.copy(review = false)
+        val confirmed = pending.copy(id = 8, text = "Confirmed action")
+        val unrelated = pending.copy(id = 9, text = "Other action", evidence = listOf(2))
+        store.result(meeting.id, turns, listOf(pending, confirmed, unrelated))
+        store.correct(meeting.id, confirmed)
+        val up = TranscriptFeedback(TranscriptVote.UP)
+        val down = TranscriptFeedback(TranscriptVote.DOWN)
+        val skip = TranscriptFeedback(TranscriptVote.SKIP)
+        val fix = TranscriptFeedback(TranscriptVote.CORRECTED, "Private revised words")
+        val first = turns.first()
+        for (bad in listOf(fix.copy(correction = " "), fix.copy(correction = null),
+            fix.copy(correction = "x".repeat(2_001)), up.copy(correction = "Invalid"))) {
+            store.rateTurn(meeting.id, first, bad)
+        }
+        store.rateTurn(meeting.id, first.copy(text = "stale source"), down)
+        assertEquals(1, count("feedback")) // Only the confirmed note.
+        repeat(2) { store.rateTurn(meeting.id, first, up) }
+        assertEquals(2, count("feedback"))
+        assertEquals(mapOf(1L to up), store.get(meeting.id)!!.feedback)
+        store.rateTurn(meeting.id, first, down)
+        store.rateTurn(meeting.id, turns.last(), skip)
+        val flagged = store.get(meeting.id)!!
+        assertEquals(mapOf(1L to down, 2L to skip), flagged.feedback)
+        assertEquals(listOf(pending.copy(review = true), confirmed, unrelated), flagged.facts)
+        assertEquals(1L, db.queries().traces(meeting.id).first { it.event == "REVIEW_COUNT" }.value)
+
+        store.rateTurn(meeting.id, first, fix.copy(correction = "x".repeat(2_000)))
+        repeat(2) { store.rateTurn(meeting.id, first, fix) }
+        for (tap in listOf(up, down, skip)) store.rateTurn(meeting.id, first, tap)
+        assertEquals(6, count("feedback"))
+        val corrected = store.get(meeting.id)!!
+        assertEquals(turns, corrected.turns)
+        assertEquals(mapOf(1L to fix, 2L to skip), corrected.feedback)
+        assertEquals(flagged.facts, corrected.facts)
+        assertFalse(store.diagnostics(meeting.id).any { it.contains("Private") })
+        assertEquals(setOf("TRANSCRIPT_UP", "TRANSCRIPT_DOWN", "TRANSCRIPT_SKIP", "TRANSCRIPT_CORRECTED"),
+            db.queries().traces(meeting.id).map { it.event }.filter { it.startsWith("TRANSCRIPT_") }.toSet())
     }
 
     @Test fun invalidCitationsAndFailedReplacementPreservePreviousResult() = runBlocking {
@@ -195,6 +235,8 @@ class RoomStoreTest {
             store.rename(id, "A", "Test alias")
             store.correct(id, action.copy(review = false))
         }
+        store.rateTurn("first", turns.first(), TranscriptFeedback(TranscriptVote.DOWN))
+        assertTrue(store.get("second")!!.feedback.isEmpty())
         store.delete("first")
         store.trace("first", "TURN_COUNT", 20)
         assertNull(store.get("first"))
@@ -235,11 +277,13 @@ class RoomStoreTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "room-test-${UUID.randomUUID()}.db"
         val privateDb = context.noBackupFilesDir.resolve(name)
+        val correction = TranscriptFeedback(TranscriptVote.CORRECTED, "A corrected line")
         try {
             RoomStore(MinutesDatabase.open(context, name)).use {
                 it.save(meeting)
-                it.result(meeting.id, turns, listOf(action))
+                it.result(meeting.id, turns, listOf(action.copy(review = false)))
                 it.rename(meeting.id, "A", "Jaya")
+                it.rateTurn(meeting.id, turns.first(), correction)
             }
             assertTrue(privateDb.isFile)
             assertFalse(context.getDatabasePath(name).exists())
@@ -247,7 +291,21 @@ class RoomStoreTest {
                 val detail = it.get(meeting.id)!!
                 assertEquals(turns, detail.turns)
                 assertEquals("Jaya", detail.names["A"])
+                assertEquals(mapOf(1L to correction), detail.feedback)
+                assertTrue(detail.facts.single().review)
                 assertTrue(it.diagnostics(meeting.id).any { line -> line.contains("corrected") })
+                val replay = turns.map { turn -> turn.copy(id = turn.id + 10) }
+                val prediction = action.copy(evidence = listOf(11, 12), review = false)
+                it.result(meeting.id, replay, listOf(prediction))
+                assertEquals(mapOf(11L to correction), it.get(meeting.id)!!.feedback)
+                assertTrue(it.get(meeting.id)!!.facts.single().review)
+                val original = replay.first()
+                for (changed in listOf(original.copy(speaker = "B"), original.copy(overlap = true),
+                    original.copy(text = "Different words"), original.copy(endMs = 901))) {
+                    it.result(meeting.id, listOf(changed, replay.last()), listOf(prediction))
+                    assertTrue(it.get(meeting.id)!!.feedback.isEmpty())
+                    assertFalse(it.get(meeting.id)!!.facts.single().review)
+                }
             }
         } finally {
             SQLiteDatabase.deleteDatabase(privateDb)

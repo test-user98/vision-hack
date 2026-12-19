@@ -58,9 +58,14 @@ data class Meeting(
     val id: String, val title: String, val startedAt: Long, val durationMs: Long = 0,
     val stage: Stage = Stage.RECORDING, val message: String? = null, val profile: String = "balanced"
 )
+enum class TranscriptVote { UP, DOWN, CORRECTED, SKIP }
+data class TranscriptFeedback(val vote: TranscriptVote, val correction: String? = null)
+data class ReviewSuggestion(val meetingId: String, val turn: Turn, val reason: String)
+
 data class Detail(
     val meeting: Meeting, val turns: List<Turn>, val facts: List<Fact>,
-    val names: Map<String, String> = emptyMap()
+    val names: Map<String, String> = emptyMap(),
+    val feedback: Map<Long, TranscriptFeedback> = emptyMap()
 )
 data class Event(val title: String, val start: Long, val end: Long)
 
@@ -96,6 +101,7 @@ interface MeetingStore {
     suspend fun get(id: String): Detail?
     suspend fun append(id: String, turn: Turn)
     suspend fun result(id: String, turns: List<Turn>, facts: List<Fact>, finalState: Meeting? = null)
+    suspend fun rateTurn(id: String, turn: Turn, feedback: TranscriptFeedback)
     suspend fun reject(id: String, fact: Fact)
     suspend fun correct(id: String, fact: Fact)
     suspend fun rename(id: String, speaker: String, name: String)
@@ -110,6 +116,7 @@ data class Screen(
     val partial: String = "", val level: Float = 0f, val status: String? = null,
     val models: Map<String, Boolean> = emptyMap(), val profile: String = "balanced",
     val playingTurn: Long? = null, val diagnostics: List<String> = emptyList(), val busy: Boolean = false,
+    val suggestion: ReviewSuggestion? = null, val reviewTurnId: Long? = null,
     val fastInstalled: Boolean = false, val speechHint: SpeechHint = SpeechHint.MIXED
 )
 interface Actions {
@@ -118,6 +125,9 @@ interface Actions {
     fun open(id: String)
     fun home()
     fun calendar()
+    fun rateTurn(turnId: Long, feedback: TranscriptFeedback)
+    fun openSuggestion()
+    fun dismissSuggestion()
     fun retry(speakerCount: Int? = null)
     fun play(turnId: Long)
     fun playAll()

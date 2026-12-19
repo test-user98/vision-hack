@@ -19,9 +19,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,6 +54,7 @@ internal val Subheading = TextStyle(
     letterSpacing = (-0.35).sp,
 )
 internal val Body = TextStyle(color = Ink, fontSize = 16.sp, lineHeight = 24.sp)
+internal val TranscriptBody = Body.copy(lineHeight = 23.sp)
 internal val Small = TextStyle(color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
 internal val Label = Small.copy(
     fontSize = 11.sp, lineHeight = 16.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp,
@@ -72,6 +76,24 @@ internal fun whenText(ms: Long, pattern: String): String =
 internal fun clock(ms: Long): String {
     val sec = ms.coerceAtLeast(0L) / 1_000
     return "%02d:%02d".format(Locale.ROOT, sec / 60, sec % 60)
+}
+
+@Composable
+internal fun VoiceMarker(id: String?, names: Map<String, String>, modifier: Modifier = Modifier) {
+    val name = id?.let(names::get)
+    val description = when {
+        id == null -> "Unknown speaker"
+        name == null -> "Speaker $id"
+        else -> "$name, speaker $id"
+    }
+    Text(name ?: id ?: "?", style = Small, fontWeight = FontWeight.Bold, color = Spruce,
+        modifier = modifier.semantics { contentDescription = description })
+}
+
+@Composable
+internal fun OverlapLabel() {
+    Text("Overlap", style = Small, color = Honey, textDecoration = TextDecoration.Underline,
+        modifier = Modifier.semantics { contentDescription = "Overlapping voices" })
 }
 
 @Composable

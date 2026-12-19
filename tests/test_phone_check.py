@@ -94,7 +94,7 @@ INSTRUMENTATION_STATUS_CODE: -2
 INSTRUMENTATION_CODE: -1
 """
         command, expected = device_checks.command()
-        self.assertEqual(len(expected), 30)
+        self.assertEqual(len(expected), 31)
         rows = subprocess.check_output(
             ["/bin/sh", "-c", 'am(){ printf "%s" "$FIXTURE"; }\n' + command],
             text=True, env={"FIXTURE": raw})

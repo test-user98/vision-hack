@@ -32,6 +32,8 @@ internal class Controller(private val context: Context, internal val store: Meet
     private val player: Player = PcmPlayer { message -> scope.launch { notice(message) } }
     private var playVersion = 0L
     private var calendarJob: Job? = null
+    // Never interrupt a meeting. A user can dismiss the single suggestion from Home.
+    private val offered = mutableSetOf<String>()
 
     init {
         scope.launch {
@@ -52,6 +54,11 @@ internal class Controller(private val context: Context, internal val store: Meet
                     store.recent()
                 }
                 change { it.copy(recent = recent) }
+                val latest = recent.firstOrNull()
+                if (latest != null && latest.stage in setOf(Stage.PARTIAL, Stage.READY)) {
+                    val detail = store.get(latest.id)
+                    if (detail != null) offer(detail)
+                }
             } catch (_: Exception) {
                 notice("Could not load meeting history. Check available storage.")
             } finally {
@@ -117,7 +124,7 @@ internal class Controller(private val context: Context, internal val store: Meet
             ?: SimpleDateFormat("'Meeting' · d MMM, h:mm a", Locale.ENGLISH).format(Date(now))
         val meeting = Meeting(UUID.randomUUID().toString(), name, now, profile = selectedRun.key)
         change { it.copy(current = Detail(meeting, emptyList(), emptyList()), busy = true,
-            status = null, diagnostics = emptyList(), partial = "", level = 0f) }
+            status = null, diagnostics = emptyList(), partial = "", level = 0f, suggestion = null, reviewTurnId = null) }
         try {
             MeetingService.begin(context, meeting.id)
         } catch (_: Exception) {
@@ -140,12 +147,13 @@ internal class Controller(private val context: Context, internal val store: Meet
         }
     }
 
-    internal suspend fun show(id: String) {
+    internal suspend fun show(id: String, focus: Long? = null) {
         val detail = store.get(id)
         val history = store.recent()
         val diagnostics = store.diagnostics(id)
         change { it.copy(current = detail, recent = history, busy = false, partial = "", level = 0f,
-            diagnostics = diagnostics, playingTurn = null, status = null) }
+            diagnostics = diagnostics, playingTurn = null, status = null, suggestion = null,
+            reviewTurnId = focus?.takeIf { target -> detail?.turns?.any { it.id == target } == true }) }
     }
 
     private fun command(block: suspend () -> Unit) {
@@ -166,10 +174,40 @@ internal class Controller(private val context: Context, internal val store: Meet
 
     override fun open(id: String) = command { show(id) }
 
+    private fun offer(detail: Detail) {
+        if (detail.meeting.id in offered || screen.current != null) return
+        val suggestion = ReviewPolicy.suggest(detail) ?: return
+        offered.add(suggestion.meetingId)
+        change { it.copy(suggestion = suggestion) }
+    }
+
+    override fun openSuggestion() = command {
+        val suggestion = screen.suggestion ?: return@command
+        if (screen.current == null) show(suggestion.meetingId, suggestion.turn.id)
+    }
+
+    override fun dismissSuggestion() = command {
+        val suggestion = screen.suggestion ?: return@command
+        if (screen.current != null) return@command
+        store.rateTurn(suggestion.meetingId, suggestion.turn, TranscriptFeedback(TranscriptVote.SKIP))
+        change { it.copy(suggestion = null) }
+    }
+
+    override fun rateTurn(turnId: Long, feedback: TranscriptFeedback) = edit { id ->
+        val detail = screen.current ?: return@edit
+        if (detail.meeting.stage !in setOf(Stage.READY, Stage.PARTIAL)) return@edit
+        val raw = detail.turns.firstOrNull { it.id == turnId } ?: return@edit
+        store.rateTurn(id, raw, feedback)
+        offered.add(id)
+    }
+
     override fun home() {
         if (screen.busy) return
         stopPlayback()
-        change { it.copy(current = null, partial = "", diagnostics = emptyList(), status = null) }
+        val last = screen.current
+        change { it.copy(current = null, partial = "", diagnostics = emptyList(), status = null,
+            reviewTurnId = null, suggestion = null) }
+        if (last != null && last.meeting.id == screen.recent.firstOrNull()?.id) offer(last)
         calendar()
     }
 
@@ -179,7 +217,9 @@ internal class Controller(private val context: Context, internal val store: Meet
         stopPlayback()
         val selected = current.meeting.copy(profile = run.key, stage = Stage.PROCESSING,
             message = "Reading the saved audio…")
-        change { it.copy(current = current.copy(meeting = selected)) }
+        // A replay may use a new language hint. Don't preview old words under that hint.
+        // The complete previous detail remains available to the rollback path below.
+        change { it.copy(current = Detail(selected, emptyList(), emptyList())) }
         MeetingRun(context, this).process(selected, previous = current)
     }
 
@@ -228,7 +268,7 @@ internal class Controller(private val context: Context, internal val store: Meet
             store.delete(id)
         }
         val recent = store.recent()
-        change { it.copy(recent = recent, current = null, diagnostics = emptyList()) }
+        change { it.copy(recent = recent, current = null, diagnostics = emptyList(), reviewTurnId = null, suggestion = null) }
     }
 }
 

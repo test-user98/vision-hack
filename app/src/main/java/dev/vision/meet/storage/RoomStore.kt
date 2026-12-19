@@ -8,6 +8,8 @@ import dev.vision.meet.Meeting
 import dev.vision.meet.MeetingStore
 import dev.vision.meet.ReviewPolicy
 import dev.vision.meet.Stage
+import dev.vision.meet.TranscriptFeedback
+import dev.vision.meet.TranscriptVote
 import dev.vision.meet.Turn
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,13 +33,60 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
     override suspend fun get(id: String): Detail? = db.withTransaction {
         val session = dao.session(id) ?: return@withTransaction null
         val links = evidenceByFact(id)
+        val turns = dao.turns(id).map { it.turn }
         Detail(
             session.meeting,
-            dao.turns(id).map { it.turn },
+            turns,
             dao.facts(id).map { it.toFact(links.getValue(it.id)) },
-            dao.aliases(id).associate { it.speaker to it.name }
+            dao.aliases(id).associate { it.speaker to it.name },
+            feedback = feedbackFor(id, turns)
         )
     }
+
+    private suspend fun feedbackFor(id: String, turns: List<Turn>): Map<Long, TranscriptFeedback> {
+        val ratings = dao.transcriptFeedback(id)
+        if (ratings.isEmpty()) return emptyMap()
+        val bySource = turns.groupBy { it.sourceFields().fingerprint() }
+        return buildMap {
+            for (row in ratings) {
+                val source = bySource[row.target]?.singleOrNull() ?: continue
+                val vote = TranscriptVote.valueOf(row.kind.removePrefix("TRANSCRIPT_"))
+                put(source.id, TranscriptFeedback(vote, row.replacement))
+            }
+        }
+    }
+
+    override suspend fun rateTurn(id: String, turn: Turn, feedback: TranscriptFeedback) = db.withTransaction {
+        val correction = feedback.correction
+        if (feedback.vote == TranscriptVote.CORRECTED) {
+            if (correction.isNullOrBlank() || correction.length > 2_000) return@withTransaction
+        } else if (correction != null) return@withTransaction
+
+        // Reject taps from an obsolete screen. The immutable turn remains the source
+        // for replay and citations, even after several successive text corrections.
+        val source = dao.turns(id).singleOrNull { turn.sameSource(it.turn) }?.turn
+        if (source == null || source.id != turn.id) return@withTransaction
+        val key = source.sourceFields().fingerprint()
+        val prior = dao.transcriptFeedback(id).firstOrNull { it.target == key }
+        val event = "TRANSCRIPT_${feedback.vote.name}"
+        val replacement = correction?.trim()
+        if (prior?.kind == event && prior.replacement == replacement) return@withTransaction
+        if (prior?.replacement != null && replacement == null) return@withTransaction
+        dao.recordFeedback(FeedbackRow(id, event, key, prior?.replacement, replacement))
+        if (feedback.questionsSource()) {
+            val links = evidenceByFact(id)
+            val notes = dao.facts(id)
+            val affected = notes.filter { !it.edited && !it.review && turn.id in links.getValue(it.id) }
+            affected.forEach { dao.edit(it.copy(review = true)) }
+            if (affected.isNotEmpty()) {
+                record(id, "REVIEW_COUNT", (notes.count { it.review } + affected.size).toLong())
+            }
+        }
+        record(id, event)
+    }
+
+    private fun TranscriptFeedback.questionsSource() =
+        vote == TranscriptVote.DOWN || vote == TranscriptVote.CORRECTED
 
     override suspend fun append(id: String, turn: Turn) = db.withTransaction {
         // A delayed live callback must never overwrite a final speaker-labelled turn.
@@ -91,7 +140,10 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
             check(previous.isEmpty() || accepted.isNotEmpty() || finalState == null) {
                 "No new notes remained after checking prior rejections"
             }
-            val current = accepted.mapIndexed { position, candidate ->
+            val questioned = feedbackFor(id, turns).filterValues { it.questionsSource() }.keys
+            val current = accepted.mapIndexed { position, prediction ->
+                val candidate = if (prediction.evidence.any { it in questioned })
+                    prediction.copy(review = true) else prediction
                 if (!hasEdits) return@mapIndexed FactRow.from(id, position, candidate, false)
                 val key = candidate.taskKey(byId)
                 val matches = priorByTask[key].orEmpty()
@@ -180,11 +232,15 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
         val sources = evidence.map { turns.getValue(it) }.sortedWith(
             compareBy<Turn>({ it.startMs }, { it.endMs }, { it.speaker }, { it.text }, { it.overlap })
         )
-        sources.forEach { turn ->
-            fields.put(JSONArray().put(turn.startMs).put(turn.endMs).put(turn.text)
-                .put(turn.speaker ?: JSONObject.NULL).put(turn.overlap))
-        }
-        val hash = MessageDigest.getInstance("SHA-256").digest(fields.toString().toByteArray())
+        sources.forEach { fields.put(it.sourceFields()) }
+        return fields.fingerprint()
+    }
+
+    private fun Turn.sourceFields(): JSONArray = JSONArray().put(startMs).put(endMs).put(text)
+        .put(speaker ?: JSONObject.NULL).put(overlap)
+
+    private fun JSONArray.fingerprint(): String {
+        val hash = MessageDigest.getInstance("SHA-256").digest(toString().toByteArray())
         return Base64.getEncoder().encodeToString(hash)
     }
 
@@ -282,6 +338,10 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
             "STOPPED" to "Recording stopped",
             "NETWORK_DISABLED" to "Offline",
             "SPEAKER_EDIT" to "Speaker corrected",
+            "TRANSCRIPT_UP" to "Transcript line confirmed",
+            "TRANSCRIPT_DOWN" to "Transcript line flagged",
+            "TRANSCRIPT_CORRECTED" to "Transcript line corrected",
+            "TRANSCRIPT_SKIP" to "Transcript review skipped",
             "FACT_EDIT" to "Note confirmed or edited",
             "FACT_CONFIRMED" to "Note confirmed",
             "OWNER_CORRECTED" to "Owner corrected",

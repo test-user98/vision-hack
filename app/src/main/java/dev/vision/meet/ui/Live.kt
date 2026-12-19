@@ -25,6 +25,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.vision.meet.Actions
 import dev.vision.meet.Detail
+import dev.vision.meet.Hinglish
+import dev.vision.meet.RunProfile
+import dev.vision.meet.SpeechHint
 import dev.vision.meet.Screen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -32,7 +35,7 @@ import kotlin.math.sqrt
 
 @Composable
 internal fun Live(state: Screen, detail: Detail, actions: Actions) {
-    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 8.dp)) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 6.dp)) {
         val compact = maxHeight < 430.dp
         if (compact) {
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -45,7 +48,7 @@ internal fun Live(state: Screen, detail: Detail, actions: Actions) {
                 TranscriptStream(state, detail, actions, Modifier.weight(.6f))
             }
         } else {
-            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 RecordingHeader(detail, state.level, false)
                 TranscriptStream(state, detail, actions, Modifier.weight(1f))
                 Stop(actions)
@@ -56,20 +59,20 @@ internal fun Live(state: Screen, detail: Detail, actions: Actions) {
 
 @Composable
 private fun RecordingHeader(detail: Detail, level: Float, compact: Boolean) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(9.dp).background(Coral, CircleShape))
             Text(if (detail.meeting.durationMs == 0L) "STARTING MICROPHONE" else "RECORDING", modifier = Modifier.padding(start = 7.dp), style = Label, color = Coral)
         }
         Text(detail.meeting.title, style = Subheading, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Column(
-            Modifier.fillMaxWidth().background(Night, Round).padding(14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        Row(
+            Modifier.fillMaxWidth().background(Night, RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(clock(detail.meeting.durationMs), style = TimeStyle, fontWeight = FontWeight.Medium,
-                color = Color.White, fontSize = if (compact) 30.sp else 40.sp,
-                lineHeight = if (compact) 34.sp else 46.sp, letterSpacing = (-1.6).sp)
-            LiveMeter(level, Modifier.fillMaxWidth().height(if (compact) 24.dp else 48.dp))
+                color = Color.White, fontSize = if (compact) 20.sp else 26.sp,
+                lineHeight = if (compact) 25.sp else 31.sp)
+            LiveMeter(level, Modifier.weight(1f).height(28.dp))
         }
     }
 }
@@ -106,11 +109,16 @@ private fun TranscriptStream(state: Screen, detail: Detail, actions: Actions, mo
     val scope = rememberCoroutineScope()
     val awayFromEnd by remember { derivedStateOf { scroll.firstVisibleItemIndex > 0 || scroll.firstVisibleItemScrollOffset > 50 } }
     val turns = detail.turns
-    val partial = state.partial.trim()
+    val mode = remember(detail.meeting.profile) { RunProfile.parse(detail.meeting.profile).hint }
+    val partial = remember(state.partial, mode) {
+        val draft = state.partial.trim()
+        if (mode == SpeechHint.MIXED) Hinglish.display(draft) else draft
+    }
     val warning = state.status ?: detail.meeting.message
     Column(modifier.fillMaxHeight()) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Live transcript", style = Subheading, modifier = Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Live transcript", style = Small, color = Ink, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f).padding(vertical = 4.dp))
             if (awayFromEnd) {
                 TextButton(onClick = { scope.launch { scroll.animateScrollToItem(0) } }) {
                     Icon(Icons.Default.KeyboardArrowDown, null)
@@ -129,20 +137,24 @@ private fun TranscriptStream(state: Screen, detail: Detail, actions: Actions, mo
             // Bottom anchoring follows new speech unless the reader has scrolled back.
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth(), state = scroll,
-                reverseLayout = true, verticalArrangement = Arrangement.spacedBy(13.dp, Alignment.Top),
-                contentPadding = PaddingValues(vertical = 12.dp),
+                reverseLayout = true, verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.Top),
+                contentPadding = PaddingValues(vertical = 4.dp),
             ) {
                 item(key = "draft") {
                     if (partial.isNotEmpty()) {
-                        Text(partial, style = Body, color = Spruce, fontWeight = FontWeight.Medium,
-                            fontSize = 18.sp, lineHeight = 27.sp)
+                        Text(partial, style = TranscriptBody, color = Spruce, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.fillMaxWidth())
                     }
                 }
                 items(turns.size, key = { turns[turns.lastIndex - it].id }) { index ->
                     val turn = turns[turns.lastIndex - index]
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(clock(turn.startMs), style = TimeStyle)
-                        Text(turn.text, style = Body, fontSize = 18.sp, lineHeight = 27.sp)
+                    Column(Modifier.fillMaxWidth()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (turn.speaker != null) VoiceMarker(turn.speaker, detail.names)
+                            Text(clock(turn.startMs), style = TimeStyle)
+                            if (turn.overlap) OverlapLabel()
+                        }
+                        Text(remember(turn.text, mode) { Hinglish.reading(turn, mode, null) }, style = TranscriptBody, modifier = Modifier.fillMaxWidth())
                     }
                 }
             }
@@ -158,6 +170,7 @@ private fun Stop(actions: Actions) {
 
 @Composable
 internal fun Processing(state: Screen, detail: Detail, actions: Actions) {
+    val mode = remember(detail.meeting.profile) { RunProfile.parse(detail.meeting.profile).hint }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
@@ -171,7 +184,7 @@ internal fun Processing(state: Screen, detail: Detail, actions: Actions) {
         detail.turns.lastOrNull()?.let { turn ->
             Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(20.dp)).padding(18.dp)) {
                 Text(clock(turn.startMs), style = TimeStyle)
-                Text(turn.text, style = Body, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                Text(remember(turn.text, mode) { Hinglish.reading(turn, mode, null) }, style = TranscriptBody, modifier = Modifier.fillMaxWidth())
             }
         }
     }

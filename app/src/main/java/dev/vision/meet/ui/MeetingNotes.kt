@@ -1,6 +1,7 @@
 package dev.vision.meet.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,7 +17,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -25,6 +25,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -37,8 +39,16 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
     var dialog by remember { mutableStateOf<MenuAction?>(null) }
     var editing by remember { mutableStateOf<Fact?>(null) }
     var renaming by remember { mutableStateOf<String?>(null) }
-    var transcript by rememberSaveable { mutableStateOf(detail.facts.isEmpty() && detail.turns.isNotEmpty()) }
-    var source by rememberSaveable { mutableStateOf<Long?>(null) }
+    var transcript by rememberSaveable {
+        mutableStateOf(state.reviewTurnId != null || (detail.facts.isEmpty() && detail.turns.isNotEmpty()))
+    }
+    var source by rememberSaveable { mutableStateOf(state.reviewTurnId) }
+    var original by rememberSaveable { mutableStateOf(false) }
+    val hint = remember(detail.meeting.profile) { RunProfile.parse(detail.meeting.profile).hint }
+    val canSwitch = remember(detail.turns, detail.feedback, hint) {
+        detail.feedback.values.any { it.correction != null } ||
+            (hint == SpeechHint.MIXED && detail.turns.any { Hinglish.display(it.text) != it.text })
+    }
     val notesPosition = rememberLazyListState()
     val transcriptPosition = rememberLazyListState()
     val turns = remember(detail.turns) { detail.turns.associateBy { it.id } }
@@ -50,7 +60,9 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
     Column(Modifier.fillMaxSize()) {
         TopBar(meeting, state.busy, actions::home, play, onPlay = {
             if (play == null || play == 0L) actions.playAll() else actions.play(play)
-        }) { dialog = it }
+        }, scriptLabel = if (!transcript || !canSwitch) null else
+            if (original) "Show formatted text" else "Show original text",
+            toggleScript = { original = !original }) { dialog = it }
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             state.status?.let { Notice(it, dismiss = actions::dismiss) }
             TabChoice(transcript) {
@@ -67,23 +79,46 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
             }
             LazyColumn(
                 state = transcriptPosition, modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
             ) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (partial) Incomplete(meeting, state.busy) { dialog = MenuAction.RETRY }
-                        if (detail.turns.any { it.speaker != null }) {
-                            Text("Tap a speaker to name their voice in this meeting.", style = Small)
+                        if (detail.turns.isNotEmpty()) {
+                            val tip = when {
+                                original -> "Original speech recognition"
+                                detail.turns.any { it.speaker != null } -> "Tap a name to rename · Tap a time to listen and rate"
+                                else -> "Tap a time to listen and rate"
+                            }
+                            Text(tip, style = Small, modifier = Modifier.padding(horizontal = 6.dp))
                         }
                         if (detail.turns.isEmpty()) Text("No transcript saved.", style = Body)
                     }
                 }
                 items(detail.turns, key = { it.id }) { turn ->
+                    val rating = detail.feedback[turn.id]
+                    val reading = remember(turn.text, hint, rating) { Hinglish.reading(turn, hint, rating) }
+                    val active = source == turn.id
                     TranscriptLine(
-                        turn, detail.names, focused = source == turn.id,
-                        playing = play == turn.id, canEdit = !state.busy, onPlay = { actions.play(turn.id) },
-                        onName = { renaming = it },
+                        turn, detail.names, text = if (original) turn.text else reading,
+                        edited = !original && rating?.correction != null, focused = active,
+                        playing = play == turn.id, canEdit = !state.busy, onPlay = {
+                            source = turn.id
+                            actions.play(turn.id)
+                        }, onName = { renaming = it },
                     )
+                    if (active && !state.busy && !original &&
+                        (meeting.stage == Stage.READY || meeting.stage == Stage.PARTIAL)) {
+                        Column(Modifier.fillMaxWidth().background(Mint).padding(horizontal = 8.dp)) {
+                            Text(when (rating?.vote) {
+                                TranscriptVote.UP -> "Marked accurate"
+                                TranscriptVote.DOWN -> "Marked inaccurate · You can correct the words"
+                                TranscriptVote.CORRECTED -> "Your correction · Original kept"
+                                else -> "Are these words right?"
+                            }, style = Small, color = Ink)
+                            TranscriptFeedbackBar(reading, rating) { actions.rateTurn(turn.id, it) }
+                        }
+                    }
                 }
             }
         } else {
@@ -142,7 +177,9 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
 
     editing?.let { fact ->
         EditFact(
-            fact, detail.names, evidence = fact.evidence.mapNotNull(turns::get),
+            fact, detail.names, evidence = fact.evidence.mapNotNull(turns::get).map { turn ->
+                turn.copy(text = Hinglish.reading(turn, hint, detail.feedback[turn.id]))
+            },
             playingTurn = play, onPlay = actions::play, stopPlayback = actions::stopPlayback,
             close = {
                 if (fact.review) actions.stopPlayback()
@@ -180,7 +217,7 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
 @Composable
 private fun TopBar(
     meeting: Meeting, busy: Boolean, onHome: () -> Unit, play: Long?,
-    onPlay: () -> Unit, choose: (MenuAction) -> Unit,
+    onPlay: () -> Unit, scriptLabel: String?, toggleScript: () -> Unit, choose: (MenuAction) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 10.dp),
@@ -203,6 +240,12 @@ private fun TopBar(
                 Icon(Icons.Default.MoreVert, contentDescription = "Meeting options", tint = Ink)
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                if (scriptLabel != null) {
+                    DropdownMenuItem(text = { Text(scriptLabel) }, onClick = {
+                        open = false
+                        toggleScript()
+                    })
+                }
                 DropdownMenuItem(enabled = !busy, text = { Text("Regenerate notes") }, onClick = {
                     open = false
                     choose(MenuAction.RETRY)
@@ -251,28 +294,27 @@ private fun Incomplete(meeting: Meeting, busy: Boolean, retry: () -> Unit) {
 
 @Composable
 private fun TranscriptLine(
-    turn: Turn, names: Map<String, String>, focused: Boolean, playing: Boolean, canEdit: Boolean,
+    turn: Turn, names: Map<String, String>, text: String, edited: Boolean,
+    focused: Boolean, playing: Boolean, canEdit: Boolean,
     onPlay: () -> Unit, onName: (String) -> Unit,
 ) {
-    Panel(background = if (playing || focused) Mint else Color.White) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxWidth().background(if (playing || focused) Mint else Color.Transparent)) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val id = turn.speaker
-            if (id == null) {
-                Text("Unknown speaker", style = Small, modifier = Modifier.weight(1f))
-            } else {
-                TextButton(
-                    onClick = { onName(id) }, enabled = canEdit, modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(end = 6.dp),
-                ) {
-                    Text(names[id] ?: "Speaker $id", style = Body, color = Spruce,
-                        fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    Icon(Icons.Outlined.Edit, "Rename speaker", modifier = Modifier.size(16.dp))
-                }
+            val rename = if (id == null) Modifier else Modifier.clickable(
+                enabled = canEdit, role = Role.Button, onClickLabel = "Rename speaker",
+            ) { onName(id) }
+            Box(rename.sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 6.dp),
+                contentAlignment = Alignment.CenterStart) {
+                VoiceMarker(id, names)
             }
             TimeButton(turn, playing, onPlay)
+            if (turn.overlap) Box(Modifier.align(Alignment.CenterVertically)) { OverlapLabel() }
         }
-        if (turn.overlap) Text("Overlapping voices", style = Small, color = Honey)
-        Text(turn.text, style = Body)
+        if (edited) Text("Corrected", style = Small, color = Spruce, modifier = Modifier.padding(start = 6.dp))
+        Text(text, style = TranscriptBody,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).padding(bottom = 8.dp))
+        HorizontalDivider(color = Line)
     }
 }
 
@@ -311,10 +353,13 @@ internal fun resolvedName(owner: String?, names: Map<String, String>): String? {
 
 @Composable
 private fun TimeButton(turn: Turn, playing: Boolean, play: () -> Unit) {
-    TextButton(onClick = play, contentPadding = PaddingValues(horizontal = 8.dp)) {
+    val time = clock(turn.startMs)
+    TextButton(onClick = play, contentPadding = PaddingValues(horizontal = 4.dp),
+        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics {
+            contentDescription = if (playing) "Stop playback at $time" else "Play source at $time"
+        }) {
         Icon(if (playing) Icons.Default.Stop else Icons.Default.PlayArrow,
-            contentDescription = if (playing) "Stop playback" else "Play source at",
-            modifier = Modifier.size(18.dp))
-        Text(clock(turn.startMs), style = TimeStyle, color = Spruce)
+            contentDescription = null, modifier = Modifier.size(15.dp))
+        Text(time, style = TimeStyle, color = Spruce)
     }
 }

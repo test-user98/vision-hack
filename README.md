@@ -24,6 +24,14 @@ Tap the tuning icon on Home. Leave the language on **Auto** for Hinglish. For a 
 
 If the same person appears under several labels, tap **Regenerate notes** and choose the number of people who actually spoke, from two to six. Leave it on **Auto** when unsure. This choice only affects that retry. It can merge voices and change labels. A failed retry preserves earlier results.
 
+In Auto, common English words and phrases written phonetically in Devanagari can appear in Latin script. For example, “हाय देयर, और क्या बात हो रही है?” appears as “Hi there, और क्या बात हो रही है?”. This short dictionary can miss words or misread them. Use **Transcript → Meeting options → Show original text** to see what the recogniser returned. Timings and recorded speech stay intact.
+
+## Reviewing a clip
+
+Home may offer one short excerpt from the newest meeting. Overlapping voices, an uncertain note or an unidentified speaker can trigger it. Choose **Review clip** or **Skip**. Opening the prompt does not start playback. Skip dismisses this excerpt. You can always return to the transcript manually.
+
+On **Transcript**, tap a time to listen, then give a thumbs up or down or choose **Correct**. A correction appears alongside the original in storage. A downvote or correction flags linked, unconfirmed notes for review. Check their wording against the audio. Ratings and corrections can follow the same evidence on a retry. Feedback stays with that meeting and never trains a model automatically. Use an offline keyboard for private edits.
+
 ## Optional speech comparison
 
 The default streaming encoder uses a 560 ms window. To compare the 160 ms encoder on the same recording, run `python3 tools/speech_models.py --models-only --fast`, then `python3 tools/deploy.py --fast`. This requires another 658 MB on each device. Choose the 160 ms option under **On this phone**, then retry a saved meeting or start a new one. The processing profile stays fixed during capture. The window size is not the measured end-to-end caption latency.
@@ -46,7 +54,7 @@ The default streaming encoder uses a 560 ms window. To compare the 160 ms encode
 | `./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest` | Run JVM tests and compile the app and instrumentation suite |
 | `./gradlew :app:connectedDebugAndroidTest` | Run Room and Compose checks on a dedicated, authorised test device |
 
-With the idle test phone unlocked, use `./tools/phone-check.sh --checks-only` for the 30 interface, storage, timing and scoring checks. It builds and installs only the test APK against a matching installed app. It skips recordings. Use `./tools/phone-check.sh "$HOME/Desktop/your-test-wavs"` for deployment, the same checks, synthetic notes and two replays. It expects one 120-second WAV starting with `hinglish_` and one 300-second WAV starting with `english_05m00s_`. It checks durations before deployment and refuses ambiguous matches. For different files, see [offline scoring](tools/evaluation.md).
+With the idle test phone unlocked, use `./tools/phone-check.sh --checks-only` for the 31 interface, storage, timing and scoring checks. It builds and installs only the test APK against a matching installed app. It skips recordings. Use `./tools/phone-check.sh "$HOME/Desktop/your-test-wavs"` for deployment, the same checks, synthetic notes and two replays. It expects one 120-second WAV starting with `hinglish_` and one 300-second WAV starting with `english_05m00s_`. It checks durations before deployment and refuses ambiguous matches. For different files, see [offline scoring](tools/evaluation.md).
 
 The Python device commands and phone-check script hold a shared lock in this checkout. Finish any meeting before testing. Android instrumentation restarts Minutes. Run one device job at a time, including direct Gradle device tasks. A locked-out second job exits immediately. Use distinct output logs to preserve earlier results.
 

@@ -3,10 +3,14 @@ package dev.vision.meet.ui
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.vision.meet.*
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -64,12 +68,29 @@ class MinutesAppTest {
     }
 
     @Test fun evidenceTapOpensTranscriptAndPlaysExactTurn() {
-        show()
+        val complete = turn.copy(text = "कल हम पूरी रिपोर्ट देखेंगे।\nI'll send the file Friday.\nफिर हम तय करेंगे।",
+            overlap = true)
+        show(state.copy(current = detail.copy(turns = listOf(complete))))
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("00:14"))
         compose.onNodeWithText("00:14").performClick()
         compose.onNodeWithText("Transcript").assertIsSelected()
-        compose.onNodeWithText(turn.text).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Speaker A").assertHasClickAction()
+            .assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+        compose.onNodeWithContentDescription("Play source at 00:14").assertHasClickAction()
+            .assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithContentDescription("Overlapping voices").assertExists()
+        val layout = mutableListOf<TextLayoutResult>()
+        val formatted = complete.text.replace("रिपोर्ट", "report")
+        compose.onNodeWithText(formatted).assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+        assertTrue(layout.single().lineCount >= 3 && !layout.single().hasVisualOverflow)
         compose.runOnIdle { assertEquals(turn.id, actions.played) }
+        compose.onNodeWithContentDescription("Meeting options").performClick()
+        compose.onNodeWithText("Show original text").performClick()
+        compose.onNodeWithText(complete.text).assertExists()
+        compose.onNodeWithContentDescription("Meeting options").performClick()
+        compose.onNodeWithText("Show formatted text").performClick()
+        compose.onNodeWithText(formatted).assertExists()
     }
 
     @Test fun correctionPreservesSourceAndClearsUncertainty() {
@@ -134,6 +155,7 @@ class MinutesAppTest {
     @Test fun namedSpeakerCanBecomeAnonymousAgain() {
         show(state.copy(current = detail.copy(names = mapOf("A" to "Mira"))))
         compose.onNodeWithText("Transcript").performClick()
+        compose.onNodeWithContentDescription("Mira, speaker A").assertHasClickAction()
         compose.onNodeWithText("Mira").performClick()
         compose.onNode(hasSetTextAction()).performTextClearance()
         compose.onNodeWithText("Remove name").performClick()
@@ -176,6 +198,54 @@ class MinutesAppTest {
         }
     }
 
+    @Test fun suggestionIsOptionalAndClipCanBeRatedOrCorrected() {
+        val flagged = turn.copy(text = "हाय देयर, और क्या बात हो रही है?", overlap = true)
+        val uncertain = detail.copy(turns = listOf(flagged))
+        val card = ReviewPolicy.suggest(uncertain)!!
+        val earlier = card.copy(turn = flagged.copy(id = 7, startMs = 1000, endMs = 2000))
+        val screen = mutableStateOf(state.copy(current = null, recent = listOf(meeting), suggestion = earlier))
+        compose.setContent { MinutesApp(screen.value, actions) }
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToNode(hasText("Skip"))
+        compose.onNodeWithText("Skip").performClick()
+        compose.runOnIdle {
+            assertTrue(actions.skipped)
+            assertEquals(-1L, actions.played)
+            screen.value = screen.value.copy(suggestion = null)
+        }
+        compose.onNodeWithText("Review clip").assertDoesNotExist()
+        compose.runOnIdle { screen.value = screen.value.copy(suggestion = card) }
+        list.performScrollToNode(hasText("Review clip"))
+        compose.onNodeWithText("Review clip").performClick()
+        compose.runOnIdle {
+            assertTrue(actions.opened)
+            screen.value = state.copy(current = uncertain, reviewTurnId = flagged.id)
+        }
+        compose.onNodeWithText("Hi there, और क्या बात हो रही है?").assertExists()
+        compose.runOnIdle { assertEquals(-1L, actions.played) }
+        val transcript = compose.onNode(hasScrollToIndexAction())
+        transcript.performScrollToNode(hasContentDescription("Transcript is accurate"))
+        compose.onNodeWithContentDescription("Transcript is accurate").performClick()
+        fun bind(expected: TranscriptFeedback) = compose.runOnIdle {
+            assertEquals(flagged.id to expected, actions.rated)
+            screen.value = state.copy(current = uncertain.copy(feedback = mapOf(flagged.id to expected)))
+        }
+        bind(TranscriptFeedback(TranscriptVote.UP))
+        compose.onNodeWithContentDescription("Transcript is accurate").assertIsSelected()
+        compose.onNodeWithContentDescription("Transcript is inaccurate").performClick()
+        bind(TranscriptFeedback(TranscriptVote.DOWN))
+        compose.onNodeWithContentDescription("Transcript is inaccurate").assertIsSelected()
+        transcript.performScrollToNode(hasText("Correct"))
+        compose.onNodeWithText("Correct").performClick()
+        compose.onNodeWithTag("transcript-correction").performScrollTo().performTextReplacement("Hi, कैसे हो?")
+        compose.onNodeWithText("Save correction").performClick()
+        bind(TranscriptFeedback(TranscriptVote.CORRECTED, "Hi, कैसे हो?"))
+        compose.onNodeWithText("Hi, कैसे हो?").assertExists()
+        compose.onNodeWithContentDescription("Meeting options").performClick()
+        compose.onNodeWithText("Show original text").performClick()
+        compose.onNodeWithText(flagged.text).assertExists()
+    }
+
     @Test fun busyMeetingDisablesMutatingMenuActions() {
         show(state.copy(busy = true))
         compose.onNodeWithContentDescription("Meeting options").performClick()
@@ -206,6 +276,12 @@ private class UiActions : Actions {
     override fun rename(speaker: String, name: String) { renamed = speaker to name }
     override fun correct(fact: Fact) { corrected = fact }
     override fun reject(fact: Fact) { rejected = fact }
+    var rated: Pair<Long, TranscriptFeedback>? = null
+    var skipped = false
+    var opened = false
+    override fun rateTurn(turnId: Long, feedback: TranscriptFeedback) { rated = turnId to feedback }
+    override fun openSuggestion() { opened = true }
+    override fun dismissSuggestion() { skipped = true }
     override fun stop() = Unit
     override fun open(id: String) = Unit
     override fun home() = Unit

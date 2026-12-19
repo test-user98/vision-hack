@@ -37,4 +37,31 @@ class ReviewPolicyTest {
         assertEquals(listOf("OWNER_CORRECTED", "DATE_CORRECTED", "TEXT_CORRECTED"),
             ReviewPolicy.feedback(flagged, task.copy(owner = null, due = "Tuesday", text = "Send slides")))
     }
+
+    @Test fun promptPrioritisesAFlaggedClipThenLeavesAllRatedClipsAlone() {
+        val short = voice.copy(id = 1, endMs = 1600)
+        val uncertain = short.copy(id = 2, startMs = 2000, endMs = 4300, overlap = true)
+        val other = short.copy(id = 3, startMs = 5000, endMs = 7000, speaker = null)
+        val meeting = Meeting("demo", "Example", 100L, 8000, Stage.READY)
+        val detail = Detail(meeting, listOf(other, short, uncertain),
+            listOf(task.copy(review = true, evidence = listOf(1, 2))))
+        assertEquals(uncertain, ReviewPolicy.suggest(detail)?.turn)
+        val skipped = mapOf(2L to TranscriptFeedback(TranscriptVote.SKIP))
+        assertEquals(short, ReviewPolicy.suggest(detail.copy(feedback = skipped))?.turn)
+        val rated = skipped + (1L to TranscriptFeedback(TranscriptVote.UP))
+        assertEquals(other, ReviewPolicy.suggest(detail.copy(feedback = rated))?.turn)
+        assertNull(ReviewPolicy.suggest(detail.copy(feedback = rated + (3L to TranscriptFeedback(TranscriptVote.DOWN)))))
+    }
+
+    @Test fun noPromptsDuringCaptureOrForLongClipsAndClearSpeech() {
+        val clear = voice.copy(endMs = 2400)
+        val meeting = Meeting("demo", "Example", 100L, 8000, Stage.READY)
+        val detail = Detail(meeting, listOf(clear), listOf(task))
+        assertNull(ReviewPolicy.suggest(detail))
+        for (stage in listOf(Stage.RECORDING, Stage.PROCESSING, Stage.INTERRUPTED)) {
+            assertNull(ReviewPolicy.suggest(detail.copy(meeting = meeting.copy(stage = stage),
+                turns = listOf(clear.copy(overlap = true)))))
+        }
+        assertNull(ReviewPolicy.suggest(detail.copy(turns = listOf(clear.copy(overlap = true, endMs = 16000)))))
+    }
 }

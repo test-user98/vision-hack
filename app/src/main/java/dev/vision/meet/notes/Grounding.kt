@@ -75,6 +75,35 @@ internal object Grounding {
 
     fun withdrawn(text: String): Boolean = withdrawal.containsMatchIn(text)
 
+    private val summaryDate = Regex("""\b(?:(?:next (?:week )?)?${weekday.pattern}|today|tomorrow|tonight)\b""")
+
+    private val summaryNegation = Regex("""n['’]t\b|\b(?:nahi+n?|nhi)\b|नही""", RegexOption.IGNORE_CASE)
+    private val assignment = Regex(
+        """^(?:[\p{L}]+(?:\s+[\p{Lu}][\p{L}]*)?\s+(?:is\s+|has\s+)?to\s+[\p{L}])|\b(?:assigned to|responsible for|tasked with)\b""",
+    )
+
+    fun consistentPoint(text: String, source: List<Turn>, replies: List<Turn>): Boolean {
+        // The topic channel must not bypass owner or correction checks for commitments.
+        if (undertaking.containsMatchIn(text) || assignment.containsMatchIn(text)) return false
+        fun negative(s: String) = negativeClaim.containsMatchIn(s) || refusal.containsMatchIn(s) ||
+            deniedAgreement.containsMatchIn(s) || summaryNegation.containsMatchIn(s)
+        val negated = negative(text)
+        if (source.any { negative(it.text) != negated }) return false
+        // Suppress a superseded topic when an adjacent reply contradicts the same subject.
+        fun subject(line: String) = english.findAll(line.lowercase()).map { it.value }
+            .filterNot { it in stopWords || it == "not" || it == "did" }.toSet()
+        val anchors = subject(text)
+        if (replies.any { negative(it.text) != negated && subject(it.text).intersect(anchors).size >= 2 }) return false
+        val dates = summaryDate.findAll(normalise(text)).map { it.value }.toList()
+        if (dates.isEmpty()) return true
+        val day = dates.singleOrNull() ?: return false
+        if (!supportedDate(day, source)) return false
+        return replies.none {
+            val correction = normalise(it.text).removePrefix("$day ")
+            revision.matches(correction) && weekday.find(correction)?.value != day
+        }
+    }
+
     fun withdrawsClaim(reply: String, claim: String, immediate: Boolean = false): Boolean {
         if (!withdrawn(reply)) return false
         val words = normalise(reply)

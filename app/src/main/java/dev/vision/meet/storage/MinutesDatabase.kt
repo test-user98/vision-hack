@@ -196,6 +196,12 @@ internal interface MinutesDao {
         "AND sourceTarget IS NOT NULL")
     suspend fun rejections(id: String): List<String>
 
+    // seq is the insertion order even if the system clock changes between ratings.
+    @Query("SELECT * FROM feedback WHERE seq IN (" +
+        "SELECT MAX(seq) FROM feedback WHERE meetingId = :id AND kind IN (" +
+        "'TRANSCRIPT_UP','TRANSCRIPT_DOWN','TRANSCRIPT_CORRECTED','TRANSCRIPT_SKIP') GROUP BY target)")
+    suspend fun transcriptFeedback(id: String): List<FeedbackRow>
+
     @Query("DELETE FROM traces WHERE meetingId = :id AND seq <= " +
         "(SELECT seq FROM traces WHERE meetingId = :id ORDER BY seq DESC LIMIT 1 OFFSET 256)")
     suspend fun trimTraces(id: String)
