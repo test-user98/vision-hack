@@ -38,7 +38,8 @@ internal object ReviewPolicy {
         }
         val flagged = unresolved.flatMap { it.evidence }.toSet()
         val candidates = detail.turns.filter { turn ->
-            turn.text.isNotBlank() && turn.endMs - turn.startMs in 700L..12_000L &&
+            val minimum = if (turn.overlap) 1L else 700L
+            (turn.overlap || turn.text.isNotBlank()) && turn.endMs - turn.startMs in minimum..12_000L &&
                 turn.id !in detail.feedback
         }
         val forNote = candidates.firstOrNull { it.id in flagged && it.overlap }
@@ -53,10 +54,12 @@ internal object ReviewPolicy {
             it.id in detail.skippedFactIds || it.id in detail.confirmedFactIds
         }.flatMapTo(mutableSetOf()) { it.evidence }
         val clips = candidates.filterNot { it.id in handled }
-        val turn = clips.firstOrNull { it.overlap }
+        val turn = clips.firstOrNull { it.audioOnlyOverlap }
+            ?: clips.firstOrNull { it.overlap }
             ?: clips.firstOrNull { it.speaker == null }
             ?: return null
         val reason = when {
+            turn.audioOnlyOverlap -> "Voices overlapped. Check this part of the recording."
             turn.overlap -> "Two voices may overlap."
             else -> "The speaker is unclear."
         }

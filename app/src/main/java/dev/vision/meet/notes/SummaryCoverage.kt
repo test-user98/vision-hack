@@ -7,7 +7,7 @@ import kotlinx.serialization.json.buildJsonArray
 
 /** Per meeting. Decide whether one more small decode is worthwhile, without making any claims. */
 internal class SummaryCoverage(turns: List<Turn>) {
-    private val ordered = turns.sortedBy { it.startMs }
+    private val ordered = turns.filter { it.text.isNotBlank() }.sortedBy { it.startMs }
     private val positions = ordered.indices.associateBy { ordered[it].id }
     private val withdrawals = ordered.indices.filter { Grounding.withdrawn(ordered[it].text) }
     private val points = mutableListOf<Fact>()

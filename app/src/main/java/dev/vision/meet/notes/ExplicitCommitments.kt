@@ -56,6 +56,8 @@ internal object ExplicitCommitments {
     )
     private val objection = Regex(
         """(?:no|not now|नॉट नाउ|अभी नहीं|nahin?|nhi|नहीं|नही|रहने दो|wait|scratch that|never mind|hold off|""" +
+            """(?:actually[, ]+)?(?:don['’]t|do not|let['’]s not) [a-z]+ (?:it|that|this)|""" +
+            """(?:(?:no|actually)[, ]+)?(?:postpone|delay|defer|hold) (?:it|that|this)|""" +
             """(?:actually[, ]+)?(?:i changed my mind|we changed our minds?)|""" +
             """i (?:won['’]t|can['’]t|cannot|will not)(?: do (?:it|that|this))?|let['’]s not do (?:it|that|this)|i['’]ll do it)[.!।]*""",
         RegexOption.IGNORE_CASE,
@@ -92,12 +94,23 @@ internal object ExplicitCommitments {
         return action.type == FactType.ACTION && taskWords(action) == taskWords(proposedText)
     }
 
+    internal fun validTask(text: String): Boolean {
+        if (!english.matches(text)) return false
+        val tokens = text.lowercase().split(' ')
+        return tokens.first() in verbs && tokens.drop(1).none { it in excluded || supportedDue.matches(it) } &&
+            subject(text).isNotEmpty()
+    }
+
     fun supplement(turns: List<Turn>, facts: List<Fact>): List<Fact> {
-        val ordered = turns.map(Hinglish::forNotes).sortedBy { it.startMs }
+        val ordered = turns.filterNot { it.text.isBlank() }.map(Hinglish::forNotes).sortedBy { it.startMs }
         val positions = ordered.indices.associateBy { ordered[it].id }
-        val candidates = ordered.mapIndexed { index, turn ->
-            explicit(turn, ordered.getOrNull(index + 1))
+        val perTurn = ordered.mapIndexed { index, turn ->
+            val next = ordered.getOrNull(index + 1)
+            val needs = SpokenObligations.inTurn(turn)
+            if (needs.isEmpty()) listOfNotNull(explicit(turn, next))
+            else needs.mapNotNull { SpokenObligations.corrected(it, turn, next, needs.size) }
         }
+        val candidates = perTurn.map { it.singleOrNull() }
         val actionCitations = facts.filter { it.type == FactType.ACTION }
             .flatMap { it.evidence }.groupingBy { it }.eachCount()
         val result = facts.map { original ->
@@ -111,7 +124,7 @@ internal object ExplicitCommitments {
             // Extra citations may themselves contain a refusal, reassignment or a second change.
             // Start from the independently matched commitment, skipping only a verified correction.
             val cited = fact.evidence.mapNotNull(positions::get)
-            val statements = cited.mapNotNull(candidates::get)
+            val statements = cited.flatMap(perTurn::get)
             val anchor = statements.singleOrNull {
                 it.type == fact.type && taskWords(it) == taskWords(fact)
             }
@@ -128,7 +141,7 @@ internal object ExplicitCommitments {
                 } == true -> cited.first()
                 else -> cited.maxOrNull()
             }
-            val conflict = last?.let { dispute(fact, it, ordered, candidates) }
+            val conflict = last?.let { dispute(fact, it, ordered, perTurn) }
             if (unclearOwner || conflict != null) fact.copy(
                 owner = fact.owner.takeUnless {
                     unclearOwner || conflict?.let(positions::get)?.let { i ->
@@ -141,12 +154,21 @@ internal object ExplicitCommitments {
             ) else fact
         }.toMutableList()
         var lastId = facts.maxOfOrNull { it.id } ?: 0L
-        for (fact in candidates.filterNotNull()) {
-            if (lastId == Long.MAX_VALUE) break
-            if (result.any { it.type == fact.type && (it.evidence.any(fact.evidence::contains) || sameWork(it, fact)) }) continue
-            val last = positions.getValue(fact.evidence.last())
-            if (dispute(fact, last, ordered, candidates) != null) continue
-            result += fact.copy(id = ++lastId)
+        // Two independent needs can legitimately cite the same source. Never let one
+        // verified item hide a second job with its own object, owner and deadline.
+        for (items in perTurn) {
+            for (fact in items) {
+                if (lastId == Long.MAX_VALUE) break
+                val last = positions.getValue(fact.evidence.last())
+                if (items.any { sameWork(it, fact) && it.due != fact.due }) continue
+                if (result.any { existing ->
+                        existing.type == fact.type && (sameWork(existing, fact) ||
+                            (existing.evidence.any(fact.evidence::contains) &&
+                                (items.size == 1 || taskWords(existing) == taskWords(fact))))
+                    }) continue
+                if (dispute(fact, last, ordered, perTurn) != null) continue
+                result += fact.copy(id = ++lastId)
+            }
         }
         return result
     }
@@ -173,7 +195,7 @@ internal object ExplicitCommitments {
         a.type == b.type && a.owner.equals(b.owner, ignoreCase = true) && taskWords(a) == taskWords(b)
 
     /** Grounding resolves one direct correction. Never guess through interruptions or a second change. */
-    private fun dispute(fact: Fact, last: Int, turns: List<Turn>, candidates: List<Fact?>): Long? {
+    private fun dispute(fact: Fact, last: Int, turns: List<Turn>, candidates: List<List<Fact>>): Long? {
         var adjacent = true
         val topic = subject(fact.text)
         for (i in last + 1 until turns.size) {
@@ -185,12 +207,12 @@ internal object ExplicitCommitments {
                 val reversed = reversal.matchEntire(line)?.groupValues?.get(1)
                 if (reversed != null && (reversed.isEmpty() ||
                         reversed.equals(fact.text.substringBefore(' '), ignoreCase = true))) return later.id
-                if (fact.type == FactType.ACTION && (dateChange.matches(line) ||
+                if (fact.type == FactType.ACTION && (dateChange.matches(line) || SpokenObligations.correction(line) != null ||
                         reassignment.find(line)?.groupValues?.get(1).equals(fact.text.substringBefore(' '), true))) return later.id
                 if (objection.matches(line)) return later.id
             }
             adjacent = adjacent && acknowledgement.matches(line)
-            if (candidates[i]?.let { sameWork(fact, it) && it.due != fact.due } == true) return later.id
+            if (candidates[i].any { sameWork(fact, it) && it.due != fact.due }) return later.id
             if (change.containsMatchIn(line) && subject(line).any(topic::contains)) return later.id
         }
         return null

@@ -87,8 +87,10 @@ internal class Pipeline(
         emit(Update(Update.Kind.PROGRESS, "Checking decisions, owners and dates…"))
         val notesStart = now()
         try {
-            val facts = notes.generate(turns, startedAt)
-            val ids = turns.associateBy(Turn::id)
+            // Keep gap markers on the timeline. Only recognised words can ground an AI claim.
+            val spoken = turns.filterNot { it.audioOnlyOverlap }
+            val facts = notes.generate(spoken, startedAt)
+            val ids = spoken.associateBy(Turn::id)
             require(facts.distinctBy(Fact::id).size == facts.size)
             require(facts.all { it.evidence.isNotEmpty() && it.evidence.all(ids::containsKey) })
             if (facts.isEmpty()) emit(Update(Update.Kind.TRACE, "NO_SUPPORTED_NOTES"))

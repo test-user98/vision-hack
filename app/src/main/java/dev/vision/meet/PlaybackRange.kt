@@ -8,6 +8,6 @@ internal fun playbackEndMs(turn: Turn?, turns: List<Turn>, editing: Boolean): Lo
     // A missed word can fall in the gap after this line or beyond the final ASR timestamp.
     val index = turns.indexOfFirst { it.id == turn.id }
     if (index < 0) return clipEnd
-    val next = turns.getOrNull(index + 1) ?: return 0L
+    val next = turns.asSequence().drop(index + 1).firstOrNull { !it.audioOnlyOverlap } ?: return 0L
     return maxOf(clipEnd, next.startMs)
 }

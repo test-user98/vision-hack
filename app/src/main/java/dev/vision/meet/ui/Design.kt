@@ -113,6 +113,23 @@ internal fun OverlapLabel() {
         modifier = Modifier.semantics { contentDescription = "Overlapping voices" })
 }
 
+internal const val AUDIO_OVERLAP_LABEL = "Voices overlap · listen"
+
+/** A playback control only. Never pass this label to recognition, notes or feedback. */
+@Composable
+internal fun OverlapAudioButton(startMs: Long, playing: Boolean, enabled: Boolean, onPlay: () -> Unit) {
+    val action = if (playing) "Stop overlapping voices" else "Play overlapping voices"
+    Box(
+        Modifier.fillMaxWidth().clickable(
+            enabled = enabled, role = Role.Button, onClickLabel = "$action at ${clock(startMs)}",
+            onClick = onPlay,
+        ).heightIn(min = 48.dp).padding(horizontal = 6.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(AUDIO_OVERLAP_LABEL, style = Body, fontWeight = FontWeight.SemiBold, color = Spruce)
+    }
+}
+
 @Composable
 internal fun Mark() {
     Canvas(

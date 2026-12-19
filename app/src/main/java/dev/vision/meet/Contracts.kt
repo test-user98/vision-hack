@@ -12,6 +12,10 @@ data class Turn(
     // Acoustic participants only. An overlapping line still has no individual owner.
     val overlapVoices: String? = null
 )
+
+/** Diarisation heard simultaneous voices in a gap in recognition. There are no words to cite. */
+internal val Turn.audioOnlyOverlap: Boolean get() = overlap && text.isBlank()
+
 enum class FactType { POINT, DECISION, ACTION }
 @Serializable
 data class Fact(
@@ -111,6 +115,7 @@ interface MeetingStore {
     suspend fun save(meeting: Meeting)
     suspend fun recent(): List<Meeting>
     suspend fun get(id: String): Detail?
+    suspend fun recoverActions(id: String)
     suspend fun append(id: String, turn: Turn)
     suspend fun result(id: String, turns: List<Turn>, facts: List<Fact>, finalState: Meeting? = null)
     suspend fun rateTurn(id: String, turn: Turn, feedback: TranscriptFeedback)

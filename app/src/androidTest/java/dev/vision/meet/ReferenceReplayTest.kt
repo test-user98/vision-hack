@@ -111,7 +111,7 @@ class ReferenceReplayTest {
             }
             val pipeline = Pipeline(speech, models.speakers, skipNotes, SystemClock::elapsedRealtime) { event ->
                 when (event.kind) {
-                    Update.Kind.LABEL -> recognised.add(requireNotNull(event.turn))
+                    Update.Kind.LABEL -> requireNotNull(event.turn).takeUnless { it.audioOnlyOverlap }?.let(recognised::add)
                     Update.Kind.TRACE -> when (event.text) {
                         "STT_REPLAY_MS" -> asr = event.value
                         "SPEAKER_MS" -> labels = event.value

@@ -294,7 +294,7 @@ class MinutesAppTest {
         compose.onNodeWithText("Unverified").assertDoesNotExist()
         compose.onNodeWithText("Confirmed by you").assertIsDisplayed()
         compose.onNodeWithText("Transcript").performClick()
-        compose.onNodeWithText("Notes").performClick()
+        compose.onNodeWithText("Notes & tasks").performClick()
         compose.onNodeWithContentDescription("Note is accurate").assertIsSelected()
         compose.onNodeWithText("Confirmed by you").assertIsDisplayed()
         compose.onNodeWithText("Edit").assertIsEnabled()
@@ -348,15 +348,17 @@ class MinutesAppTest {
             screen.value = screen.value.copy(status = "Saved")
         }
         compose.onNode(isDialog()).assertDoesNotExist()
-        compose.onNodeWithText("Notes").assertIsSelected()
+        compose.onNodeWithText("Notes & tasks").assertIsSelected()
     }
 
     @Test fun emptyNotesLeadToTranscriptAndTappingSharedTextRatesSilently() {
         val unclear = turn.copy(speaker = null)
         val shared = Turn(9, 18_000, 20_000, "We spoke together.", overlap = true, overlapVoices = "A,B")
         show(state.copy(current = detail.copy(turns = listOf(unclear, shared), facts = emptyList())))
-        compose.onNodeWithText("Transcript").assertIsSelected()
-        compose.onNodeWithText("Notes").performClick()
+        compose.onNodeWithText("Notes & tasks").assertIsSelected()
+        compose.onNodeWithText("Summary").assertIsDisplayed()
+        compose.onNodeWithText("To-dos · 0").assertHasClickAction()
+        compose.onNodeWithText("Action items").assertIsDisplayed()
         compose.onNodeWithText("No verified notes").assertIsDisplayed()
         compose.onNodeWithText("Try again").assertDoesNotExist()
         compose.onNodeWithText("Generate notes").assertDoesNotExist()
@@ -425,7 +427,7 @@ class MinutesAppTest {
                 facts = listOf(summary, submitted.copy(id = -1L)), confirmedFactIds = setOf(-1L),
             ))
         }
-        compose.onNodeWithText("Notes").assertIsSelected()
+        compose.onNodeWithText("Notes & tasks").assertIsSelected()
         compose.onNodeWithText("Send final file").assertIsDisplayed()
         compose.onNodeWithText("Open  ·  No due date").assertIsDisplayed()
         compose.onNodeWithText("No tasks yet.", substring = true).assertDoesNotExist()
@@ -457,7 +459,7 @@ class MinutesAppTest {
             assertEquals(shared to saved, actions.added)
             screen.value = state.copy(current = current.copy(facts = existing + saved.copy(id = -1L)))
         }
-        compose.onNodeWithText("Notes").assertIsSelected()
+        compose.onNodeWithText("Notes & tasks").assertIsSelected()
         compose.onNodeWithText("Send file").assertIsDisplayed()
         compose.onNodeWithText("Mira  ·  Due Friday").assertIsDisplayed()
 
@@ -495,8 +497,13 @@ class MinutesAppTest {
         val shared = Turn(9L, 17_000, 19_000, "One more point", overlap = true, overlapVoices = "A,B")
         val clips = listOf(voice, shared)
         val automatic = dev.vision.meet.notes.ExplicitCommitments.supplement(clips, emptyList())
-        show(state.copy(current = Detail(meeting, clips, automatic, names = mapOf("A" to "Mira"))))
-        compose.onNodeWithText("Notes").assertIsSelected()
+        val saved = Detail(meeting, clips, automatic, names = mapOf("A" to "Mira"))
+        show(state.copy(current = saved))
+        compose.onNodeWithText("Notes & tasks").assertIsSelected()
+        compose.onNodeWithText("Summary").assertIsDisplayed()
+        compose.onNodeWithText(requireNotNull(saved.outcomeSummary())).assertIsDisplayed()
+        compose.onNodeWithText("From the decisions and tasks below").assertIsDisplayed()
+        compose.onNodeWithText("To-dos · 1").performClick()
         compose.onNodeWithText("Send the file").assertIsDisplayed()
         compose.onNodeWithText("Mira  ·  Due Friday").assertIsDisplayed()
         compose.onNodeWithContentDescription("Play source at 00:14").performClick()
@@ -509,6 +516,86 @@ class MinutesAppTest {
             assertNull(actions.added)
             assertEquals(0, actions.retries)
         }
+    }
+
+    @Test fun finishedAndReopenedMeetingsLandOnSummaryAndTasks() {
+        val preparing = detail.copy(meeting = meeting.copy(stage = Stage.PROCESSING), facts = emptyList())
+        val screen = mutableStateOf(state.copy(current = preparing, busy = true))
+        compose.setContent { MinutesApp(screen.value, actions) }
+        compose.onNodeWithText("Preparing notes & tasks").assertIsDisplayed()
+        compose.onNodeWithText("Your summary and action items", substring = true).assertExists()
+        compose.runOnIdle { screen.value = state.copy(current = detail.copy(facts = emptyList())) }
+        compose.onNodeWithText("Notes & tasks").assertIsSelected()
+        compose.onNodeWithText("Summary").assertIsDisplayed()
+        compose.onNodeWithText("Action items").assertIsDisplayed()
+        compose.onNodeWithText("Transcript").performClick()
+        compose.onNodeWithContentDescription("Back to meetings").performClick()
+        compose.runOnIdle { screen.value = state.copy(current = null, recent = listOf(meeting)) }
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(meeting.title))
+        compose.onNodeWithText("Notes & tasks · Transcript").performClick()
+        val points = (1L..10L).map { Fact(it, FactType.POINT, "Discussion item $it", listOf(turn.id)) }
+        compose.runOnIdle {
+            assertEquals(meeting.id, actions.openedMeeting)
+            screen.value = state.copy(current = detail.copy(facts = points + task.copy(id = 11, review = false)))
+        }
+        compose.onNodeWithText("Notes & tasks").assertIsSelected()
+        compose.onNodeWithText("Discussion item 1").assertIsDisplayed()
+        compose.onNodeWithText("To-dos · 1").performClick()
+        compose.onNodeWithText("Action items").assertIsDisplayed()
+        compose.onNodeWithText(task.text).assertIsDisplayed()
+    }
+
+    @Test fun audioOnlyOverlapIsPlayableWithoutRatingsAndKeepsTheLastSpokenLineEditable() {
+        val spoken = turn.copy(text = "हाय देयर, और क्या बात हो रही है?")
+        val marker = Turn(9, 49_600, 50_000, "", overlap = true, overlapVoices = "A,B")
+        val saved = detail.copy(turns = listOf(spoken, marker), facts = emptyList(),
+            feedback = mapOf(spoken.id to TranscriptFeedback(TranscriptVote.DOWN)))
+        val suggestion = requireNotNull(ReviewPolicy.suggest(saved))
+        assertEquals(marker, suggestion.turn)
+        val screen = mutableStateOf(state.copy(current = null, recent = listOf(meeting), suggestion = suggestion))
+        compose.setContent { MinutesApp(screen.value, actions) }
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToNode(hasText("400 ms", substring = true))
+        compose.onNodeWithText("Did we hear this correctly?").assertDoesNotExist()
+        list.performScrollToNode(hasText("Review clip"))
+        compose.onNodeWithText("Review clip").performClick()
+        compose.runOnIdle {
+            assertTrue(actions.opened)
+            screen.value = state.copy(current = saved, reviewTurnId = marker.id)
+        }
+        compose.onNodeWithText("Transcript").assertIsSelected()
+        compose.onNodeWithText("A + B").assertHasNoClickAction()
+        compose.onNodeWithContentDescription("Transcript is accurate").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Transcript is inaccurate").assertDoesNotExist()
+        compose.onNodeWithText("Edit transcript").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Play source at 00:49").assertHasClickAction()
+        compose.onNodeWithText("Voices overlap · listen").assertHeightIsAtLeast(48.dp).performClick()
+        compose.runOnIdle {
+            assertEquals(marker.id, actions.played)
+            assertNull(actions.rated)
+            screen.value = screen.value.copy(playingTurn = marker.id)
+        }
+        compose.onNodeWithContentDescription("Stop playback at 00:49").assertHasClickAction()
+        compose.onNodeWithContentDescription("Meeting options").performClick()
+        compose.onNodeWithText("Show original text").performClick()
+        compose.onNodeWithText("Voices overlap · listen").assertHasClickAction()
+        compose.onNodeWithContentDescription("Transcript is accurate").assertDoesNotExist()
+        list.performScrollToNode(hasText("Add action"))
+        compose.onNodeWithText("Add action").performClick()
+        compose.onNode(hasText("Voices overlap · listen") and hasAnyAncestor(isDialog())).assertHasClickAction()
+        compose.onNodeWithText("Save action").assertIsNotEnabled()
+        compose.onNodeWithTag("note-text").performScrollTo().performTextInput("Check the handover")
+        compose.onNodeWithText("Save action").performClick()
+        compose.runOnIdle {
+            assertEquals(marker to Fact(0, FactType.ACTION, "Check the handover", listOf(marker.id)), actions.added)
+            assertNull(actions.rated)
+            screen.value = screen.value.copy(playingTurn = null, status = "Save failed")
+        }
+        list.performScrollToNode(hasText(spoken.text))
+        compose.onNodeWithText(spoken.text).performClick()
+        list.performScrollToNode(hasText("Edit transcript"))
+        compose.onNodeWithText("Edit transcript").performClick()
+        compose.onNodeWithText("Play through end").performScrollTo().assertHasClickAction()
     }
 }
 
@@ -547,7 +634,8 @@ private class UiActions : Actions {
     override fun openSuggestion() { opened = true }
     override fun dismissSuggestion() { skipped = true }
     override fun stop() = Unit
-    override fun open(id: String) = Unit
+    var openedMeeting: String? = null
+    override fun open(id: String) { openedMeeting = id }
     override fun home() = Unit
     override fun calendar() = Unit
     override fun delete() = Unit

@@ -20,6 +20,7 @@ import dev.vision.meet.Meeting
 import dev.vision.meet.ReviewPolicy
 import dev.vision.meet.RunProfile
 import dev.vision.meet.Turn
+import dev.vision.meet.audioOnlyOverlap
 
 private const val MAX_NOTE_LENGTH = 2_000
 private const val MAX_ACTION_FIELD = 200
@@ -149,7 +150,11 @@ private fun ReviewSources(evidence: List<Turn>, selected: Long?, playingTurn: Lo
     }
     Column {
         Text("Source · " + clock(source.startMs), style = Small, color = Spruce)
-        Text(source.text, style = Small, color = Ink)
+        if (source.audioOnlyOverlap) {
+            OverlapAudioButton(source.startMs, playingTurn == source.id, enabled = true) { onPlay(source.id) }
+        } else {
+            Text(source.text, style = Small, color = Ink)
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             evidence.forEach { turn ->
                 val playing = playingTurn == turn.id

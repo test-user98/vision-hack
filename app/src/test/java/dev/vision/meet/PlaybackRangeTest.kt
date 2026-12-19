@@ -23,4 +23,12 @@ class PlaybackRangeTest {
         assertEquals(last.startMs, playbackEndMs(first, turns, true))
         assertEquals(1_350L, playbackEndMs(first, listOf(first, last.copy(startMs = 940)), true))
     }
+
+    @Test fun audioOnlyGapsDoNotShortenTranscriptEditsOrChangeTheSourceRange() {
+        val marker = Turn(11, 1300, 1700, "", overlap = true)
+        val timeline = listOf(first, marker, last)
+        assertEquals(2150L, playbackEndMs(marker, timeline, false))
+        assertEquals(3000L, playbackEndMs(first, timeline, true))
+        assertEquals(0L, playbackEndMs(first, timeline.take(2), true))
+    }
 }

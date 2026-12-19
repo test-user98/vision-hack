@@ -41,6 +41,7 @@ import dev.vision.meet.Meeting
 import dev.vision.meet.Screen
 import dev.vision.meet.Stage
 import dev.vision.meet.SpeechHint
+import dev.vision.meet.audioOnlyOverlap
 import kotlin.math.exp
 import kotlin.math.sin
 
@@ -127,12 +128,16 @@ private fun Library(state: Screen, actions: Actions) {
         }
         state.suggestion?.let { suggestion ->
             item(key = "review-suggestion") {
-                val seconds = (suggestion.turn.endMs - suggestion.turn.startMs + 999) / 1_000
+                val duration = suggestion.turn.endMs - suggestion.turn.startMs
+                val length = if (duration < 1_000) "$duration ms" else "${(duration + 999) / 1_000} s"
                 Panel(background = Mint) {
                     val isNote = suggestion.factId != null
-                    Text(if (isNote) "One note to check" else "Did we hear this correctly?",
-                        style = Body, fontWeight = FontWeight.SemiBold)
-                    Text(suggestion.reason + " Check a ${seconds}-second clip.", style = Small)
+                    Text(when {
+                        isNote -> "One note to check"
+                        suggestion.turn.audioOnlyOverlap -> AUDIO_OVERLAP_LABEL
+                        else -> "Did we hear this correctly?"
+                    }, style = Body, fontWeight = FontWeight.SemiBold)
+                    Text(suggestion.reason + " · " + length, style = Small)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(enabled = !state.busy, onClick = actions::openSuggestion) { Text(if (isNote) "Review note" else "Review clip") }
                         TextButton(enabled = !state.busy, onClick = actions::dismissSuggestion) { Text("Skip") }
@@ -213,12 +218,12 @@ private fun HistoryCard(meeting: Meeting, onClick: () -> Unit) {
                 Text(whenText(meeting.startedAt, "d MMM · h:mm a") + " · " + clock(meeting.durationMs), style = Small)
                 val status = when (meeting.stage) {
                     Stage.RECORDING -> "Recording"
-                    Stage.PROCESSING -> "Preparing notes"
+                    Stage.PROCESSING -> "Preparing notes & tasks"
                     Stage.INTERRUPTED -> "Interrupted"
                     Stage.PARTIAL -> "Needs attention"
-                    Stage.READY -> null
+                    Stage.READY -> "Notes & tasks · Transcript"
                 }
-                if (status != null) Text(status, color = Honey, style = Small)
+                Text(status, color = if (meeting.stage == Stage.READY) Spruce else Honey, style = Small)
             }
             Chevron()
         }

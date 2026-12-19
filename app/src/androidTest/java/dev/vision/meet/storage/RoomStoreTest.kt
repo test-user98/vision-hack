@@ -11,6 +11,8 @@ import dev.vision.meet.Stage
 import dev.vision.meet.TranscriptFeedback
 import dev.vision.meet.TranscriptVote
 import dev.vision.meet.Turn
+import dev.vision.meet.outcomeSummary
+import dev.vision.meet.ReviewPolicy
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -431,5 +433,72 @@ class RoomStoreTest {
         store.reject(meeting.id, replayed.facts.single())
         assertEquals(0, count("evidence"))
         assertEquals(newTurns, store.get(meeting.id)!!.turns)
+    }
+
+    @Test fun silentTranscriptGapIsPlayableSkippableAndSupportsOnlyHumanActions() = runBlocking {
+        store.save(meeting.copy(stage = Stage.READY, durationMs = 3_200L))
+        val gap = Turn(9, 950, 1350, "", overlap = true, overlapVoices = "A,B")
+        val lines = listOf(turns[0], gap, Turn(2, 1650, 3140, "Actually Tuesday", "A"))
+        val item = Fact(5, FactType.ACTION, "Send the design", listOf(9))
+        store.result(meeting.id, lines.reversed(), emptyList())
+        assertTrue(runCatching { store.result(meeting.id, lines, listOf(item)) }.isFailure)
+        val saved = store.get(meeting.id)!!
+        assertEquals(lines, saved.turns)
+        assertEquals(gap, ReviewPolicy.suggest(saved)?.turn)
+        store.rateTurn(meeting.id, gap, TranscriptFeedback(TranscriptVote.UP))
+        assertTrue(store.get(meeting.id)!!.feedback.isEmpty())
+        store.rateTurn(meeting.id, gap, TranscriptFeedback(TranscriptVote.SKIP))
+        val skipped = store.get(meeting.id)!!
+        assertEquals(TranscriptVote.SKIP, skipped.feedback[9L]?.vote)
+        assertNull(ReviewPolicy.suggest(skipped))
+        store.addAction(meeting.id, gap, item)
+        store.result(meeting.id, lines, emptyList())
+        val after = store.get(meeting.id)!!
+        assertEquals(item.copy(id = -1), after.facts.single())
+        assertEquals(gap, after.turns.single { it.id == after.facts.single().evidence.single() })
+    }
+
+    @Test fun olderEmptyMeetingRecoversDatedTasksOnceAndRespectsRejection() = runBlocking {
+        val samples = listOf(
+            Turn(1, 0, 3000, "Tomorrow I need to prepare for an interview with Acme.", "A"),
+            Turn(2, 4000, 6700, "This project we need to submit by 6 PM.", "B")
+        )
+        store.save(meeting.copy(stage = Stage.READY, durationMs = 6800))
+        store.result(meeting.id, samples, emptyList())
+        repeat(2) { store.recoverActions(meeting.id) }
+        val saved = store.get(meeting.id)!!
+        assertEquals(samples, saved.turns)
+        assertEquals(2, saved.facts.size)
+        val first = saved.facts.single { it.evidence == listOf(1L) }
+        val second = saved.facts.single { it.evidence == listOf(2L) }
+        assertEquals("Speaker A", first.owner)
+        assertTrue(first.due.equals("tomorrow", true))
+        assertNull(second.owner)
+        assertEquals("6 PM", second.due)
+        assertTrue(saved.outcomeSummary()!!.contains("interview"))
+        assertEquals(2, count("evidence"))
+        saved.facts.forEach { store.reject(meeting.id, it) }
+        store.recoverActions(meeting.id)
+        assertTrue(store.get(meeting.id)!!.facts.isEmpty())
+    }
+
+    @Test fun backfillNeverOverridesDisputedSpeechAndRetriesKeepAcceptedCategories() = runBlocking {
+        val ready = meeting.copy(stage = Stage.READY)
+        val words = listOf(Turn(1, 0, 3000, "We need to submit the report by 6 PM.", "A"))
+        store.save(ready)
+        store.result(meeting.id, words, emptyList())
+        store.rateTurn(meeting.id, words.single(), TranscriptFeedback(TranscriptVote.DOWN))
+        store.recoverActions(meeting.id)
+        assertTrue(store.get(meeting.id)!!.facts.isEmpty())
+        val lines = listOf(Turn(10, 4000, 7000, "We approved the pilot.", "A"),
+            Turn(11, 7500, 9000, "I will send the report.", "B"))
+        val keep = Fact(1, FactType.ACTION, "Send the report", listOf(11), "Speaker B")
+        val reject = keep.copy(id = 2, text = "Send the slide")
+        val decision = Fact(3, FactType.DECISION, "Approved the pilot", listOf(10))
+        store.result(meeting.id, lines, listOf(keep, reject, decision))
+        store.reject(meeting.id, reject)
+        val failed = runCatching { store.result(meeting.id, lines, listOf(reject, decision), ready) }
+        assertTrue(failed.exceptionOrNull() is dev.vision.meet.RetainPreviousResult)
+        assertEquals(listOf(keep, decision), store.get(meeting.id)!!.facts)
     }
 }

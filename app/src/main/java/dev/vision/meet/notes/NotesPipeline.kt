@@ -136,7 +136,11 @@ Return [] if no specific topic is supported."""
                     kind == FactType.DECISION ||
                         (kind == FactType.ACTION && !ExplicitCommitments.supportsReading(reading, text))
                 }
-                if (unsupportedReading) {
+                // A correction cannot skip an intervening reply. The deterministic recovery
+                // pass sees all turns and will check the original obligation independently.
+                val skipsReply = kind == FactType.ACTION && refs.max() - refs.min() + 1 != source.size &&
+                    source.any { SpokenObligations.inTurn(it).isNotEmpty() }
+                if (unsupportedReading || skipsReply) {
                     flag("CLAIM_REJECTED")
                     continue
                 }

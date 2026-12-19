@@ -73,4 +73,11 @@ class RetryPolicyTest {
         assertFalse(keepExistingResult(manual, true, old.turns, emptyList(), false))
         assertFalse(keepExistingResult(manual, true, old.turns, listOf(old.facts.single().copy(review = true)), false))
     }
+
+    @Test fun successfulSummaryOnlyRetryCannotEraseAllTasksOrViceVersa() {
+        val topic = listOf(Fact(12, FactType.POINT, "The proposal is ready", listOf(1)))
+        assertTrue(keepExistingResult(old, true, old.turns, topic, false))
+        assertTrue(keepExistingResult(old.copy(facts = topic), true, old.turns, old.facts, false))
+        assertFalse(keepExistingResult(old, true, old.turns, old.facts + topic, false))
+    }
 }

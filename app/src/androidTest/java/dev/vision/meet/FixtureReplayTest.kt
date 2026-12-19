@@ -164,7 +164,7 @@ class FixtureReplayTest {
                 }
                 Update.Kind.TURN -> if (paced) update.turn?.let { timings.commit(it, now() - start) }
                 Update.Kind.PROGRESS -> if (values["asr_ms"] == -1L) values["asr_ms"] = now() - start
-                Update.Kind.LABEL -> update.turn?.let { turn ->
+                Update.Kind.LABEL -> update.turn?.takeUnless { it.audioOnlyOverlap }?.let { turn ->
                     ids += turn.id
                     turn.speaker?.let { voices += it }
                     increment("words", tokens.findAll(turn.text).count().toLong())

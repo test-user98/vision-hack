@@ -29,6 +29,7 @@ import dev.vision.meet.Hinglish
 import dev.vision.meet.RunProfile
 import dev.vision.meet.SpeechHint
 import dev.vision.meet.Screen
+import dev.vision.meet.audioOnlyOverlap
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.sqrt
@@ -150,11 +151,15 @@ private fun TranscriptStream(state: Screen, detail: Detail, actions: Actions, mo
                     val turn = turns[turns.lastIndex - index]
                     Column(Modifier.fillMaxWidth()) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (turn.speaker != null) VoiceMarker(turn.speaker, detail.names)
+                            if (turn.speaker != null || turn.overlap) {
+                                VoiceMarker(turn.speaker, detail.names, overlap = turn.overlap, overlapVoices = turn.overlapVoices)
+                            }
                             Text(clock(turn.startMs), style = TimeStyle)
-                            if (turn.overlap) OverlapLabel()
+                            if (turn.overlap && !turn.audioOnlyOverlap) OverlapLabel()
                         }
-                        Text(remember(turn.text, mode) { Hinglish.reading(turn, mode, null) }, style = TranscriptBody, modifier = Modifier.fillMaxWidth())
+                        Text(if (turn.audioOnlyOverlap) "$AUDIO_OVERLAP_LABEL after recording"
+                            else remember(turn.text, mode) { Hinglish.reading(turn, mode, null) },
+                            style = TranscriptBody, modifier = Modifier.fillMaxWidth())
                     }
                 }
             }
@@ -176,15 +181,18 @@ internal fun Processing(state: Screen, detail: Detail, actions: Actions) {
         verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
     ) {
         Mark()
-        Text("Preparing your notes", style = Title)
+        Text("Preparing notes & tasks", style = Title)
         Text(detail.meeting.title + " · " + clock(detail.meeting.durationMs), style = Body)
         LinearProgressIndicator(Modifier.fillMaxWidth(), color = Spruce, trackColor = Mint)
         Text(detail.meeting.message ?: "Processing the recording on this phone.", style = Body, color = Muted)
+        Text("Your summary and action items will open together in Notes & tasks.", style = Small)
         state.status?.let { Notice(it, dismiss = actions::dismiss) }
         detail.turns.lastOrNull()?.let { turn ->
             Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(20.dp)).padding(18.dp)) {
                 Text(clock(turn.startMs), style = TimeStyle)
-                Text(remember(turn.text, mode) { Hinglish.reading(turn, mode, null) }, style = TranscriptBody, modifier = Modifier.fillMaxWidth())
+                Text(if (turn.audioOnlyOverlap) "$AUDIO_OVERLAP_LABEL after processing"
+                    else remember(turn.text, mode) { Hinglish.reading(turn, mode, null) },
+                    style = TranscriptBody, modifier = Modifier.fillMaxWidth())
             }
         }
     }

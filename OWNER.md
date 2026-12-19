@@ -1,19 +1,21 @@
 # Minutes · build status
 
 **Milestone 4 of 5 · Build and phone verification**  
-Updated 19 December 2026, 15:51 IST. The new S25 build is ready for an airplane-mode rehearsal. Production clearance is pending.
+Updated 19 December 2026, 16:08 IST. Last installed build f1dfffb passed 42 phone checks. The next version has passed 171 JVM tests and 113 host tests and awaits phone verification. Keep the current recording and app data.
 
-A follow-up for Hindi to English transitions passed 157 JVM tests. The S25 baseline passed twice. On a known transcript it produced a summary point, a decision and three automatic tasks in 6.89–8.22 seconds. The new 42-check run will also exercise the calendar button and an automatic action from a mixed-script example.
+**Show this first** · After Stop, open **Notes & tasks**. Read Summary, then use **To-dos** for the owners and deadlines. Tap a timestamp to hear the recording. A missing highlight can fall back to the decisions and tasks shown below it. On normal reopen an actionless meeting is checked for explicit tasks without re-running speech recognition. Human rejections and disputed words are respected.
 
-**Next phone check** · Verify the saved meeting opens without a retry warning for filtered drafts, play a source and remove a wrong summary. Check a missing task through Transcript → tap a line → Add action. Leave its owner blank, reopen, then confirm it is Open and the source plays. Do not delete existing recordings. The test code changes recognition profiles only for benchmark sessions.
+**Check an interruption** · In Transcript, **Voices overlap · listen** marks gaps without recognised speech. Play the clip and use Add action if needed. Two labels describe the voices active in the interval. The microphone still captures one mixed track. The recorder cannot promise two complete transcripts of simultaneous voices.
+
+**Next phone check** · Run the 47 phone checks and the known-answer tests, including the separate two-person example. Check a fresh, unplugged, bilingual three-person meeting before claiming readiness. The offline build never sends email or backs up recordings.
 
 | Milestone | Result |
 | --- | --- |
 | Capture and recovery | Native microphone recording with private PCM and retry from retained audio |
 | AI and interface | Live speech, post-stop speakers, English notes and actions, source playback, corrections and calendar suggestions implemented |
-| Verification | 152 Gradle JVM tests, 112 host tests and 40 phone checks passed. The accelerated storage test preserved all 57.6 MB after a simulated partial write. |
-| Android build | Installed the fea6b7f app code with all seven model files verified. The APK requests microphone and calendar access and has no Internet permission |
-| S25 rehearsal | Paced five-minute playback finished in 23.78 s after audio ended. The only summary point needs review. This timing predates the new build. The latest synthetic notes test took 8.223 seconds and recovered three tasks with the correct final deadlines and a genuinely open owner. A test event appeared on the phone after calendar sync. |
+| Verification | 157 Gradle JVM tests, 112 host tests and 42 phone checks passed on the preceding build. The accelerated storage test preserved all 57.6 MB after a simulated partial write. |
+| Android build | Installed the f1dfffb app code with all seven model files verified. The APK requests microphone and calendar access and has no Internet permission |
+| S25 rehearsal | Paced five-minute playback finished in 23.78 s after audio ended. The only summary point needs review. This timing predates the new build. The earlier synthetic notes test took 8.223 seconds and recovered three tasks with the correct final deadlines and a genuinely open owner. A test event appeared on the phone after calendar sync. |
 
 ## Quality and review
 

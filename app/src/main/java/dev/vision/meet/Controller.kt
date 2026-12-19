@@ -173,7 +173,21 @@ internal class Controller(private val context: Context, internal val store: Meet
         }
     }
 
-    override fun open(id: String) = command { show(id) }
+    override fun open(id: String) = command { openSaved(id) }
+
+    private suspend fun openSaved(id: String, focus: Long? = null, factId: Long? = null) {
+        // Opening a saved meeting must still work if recovery is unavailable.
+        val recovered = try {
+            store.recoverActions(id)
+            true
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            false
+        }
+        show(id, focus, factId)
+        if (!recovered) notice("Could not check for missed tasks. Your saved notes are still here.")
+    }
 
     private fun offer(detail: Detail) {
         if (detail.meeting.id in offered || screen.current != null) return
@@ -185,7 +199,7 @@ internal class Controller(private val context: Context, internal val store: Meet
     override fun openSuggestion() = command {
         val suggestion = screen.suggestion ?: return@command
         if (screen.current != null) return@command
-        show(suggestion.meetingId, suggestion.turn.id, suggestion.factId)
+        openSaved(suggestion.meetingId, suggestion.turn.id, suggestion.factId)
     }
 
     override fun dismissSuggestion() = command {

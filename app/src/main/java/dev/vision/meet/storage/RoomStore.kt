@@ -5,6 +5,8 @@ import androidx.room.withTransaction
 import dev.vision.meet.Detail
 import dev.vision.meet.Fact
 import dev.vision.meet.FactType
+import dev.vision.meet.audioOnlyOverlap
+import dev.vision.meet.notes.ExplicitCommitments
 import dev.vision.meet.notes.Grounding
 import dev.vision.meet.reviewState
 import dev.vision.meet.RetainPreviousResult
@@ -85,7 +87,34 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
         }
     }
 
+    // On explicit open, backfill missing actions from a saved transcript without replaying
+    // ASR or replacing any existing rows. Leave rejected or disputed meetings untouched.
+    override suspend fun recoverActions(id: String) = db.withTransaction {
+        val meeting = dao.session(id)?.meeting ?: return@withTransaction
+        if (meeting.stage !in setOf(Stage.READY, Stage.PARTIAL)) return@withTransaction
+        val rows = dao.facts(id)
+        if (rows.any { it.type == FactType.ACTION } || dao.rejections(id).isNotEmpty()) return@withTransaction
+        val turns = dao.turns(id).map { it.turn }.filterNot { it.audioOnlyOverlap }
+        if (turns.isEmpty() || feedbackFor(id, turns).values.any { it.questionsSource() }) return@withTransaction
+        val byId = turns.associateBy(Turn::id)
+        val recovered = ExplicitCommitments.supplement(turns, emptyList()).filter { fact ->
+            fact.type == FactType.ACTION && fact.evidence.isNotEmpty() &&
+                fact.evidence.all { byId[it]?.text?.isNotBlank() == true } &&
+                ReviewPolicy.check(fact, fact.evidence.map(byId::getValue)) == null
+        }
+        if (recovered.isEmpty()) return@withTransaction
+        val last = rows.maxOfOrNull { it.id } ?: 0L
+        val position = (rows.maxOfOrNull { it.position } ?: -1) + 1
+        val items = recovered.mapIndexed { i, item -> item.copy(id = Math.addExact(last, i + 1L)) }
+        dao.insertFacts(items.mapIndexed { i, item -> FactRow.from(id, position + i, item, false) })
+        dao.insertLinks(items.flatMap { item ->
+            item.evidence.mapIndexed { i, turn -> EvidenceRow(id, item.id, i, turn) }
+        })
+        record(id, "SAVED_ACTION_COUNT", items.size.toLong())
+    }
+
     override suspend fun rateTurn(id: String, turn: Turn, feedback: TranscriptFeedback) = db.withTransaction {
+        if (turn.audioOnlyOverlap && feedback.vote != TranscriptVote.SKIP) return@withTransaction
         val correction = feedback.correction
         if (feedback.vote == TranscriptVote.CORRECTED) {
             if (correction.isNullOrBlank() || correction.length > 2_000) return@withTransaction
@@ -135,7 +164,7 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
         require(byId.size == turns.size) { "Duplicate transcript ID" }
         require(facts.all { it.id >= 0 }) // Negative IDs belong to actions added by the user.
         require(facts.all { fact ->
-            fact.evidence.isNotEmpty() && fact.evidence.all(byId::containsKey)
+            fact.evidence.isNotEmpty() && fact.evidence.all { byId[it]?.text?.isNotBlank() == true }
         }) { "Missing source for meeting notes" }
 
         db.withTransaction {
@@ -210,9 +239,15 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
 
             // Reconciling human corrections may reveal conflicts invisible to the model.
             // Do this before saving a new profile, clearing facts or replacing evidence.
-            if (finalState != null && current.any { it.review } &&
-                previous.any { it.id >= 0 && !it.displayFact(oldLinks.getValue(it.id), original, oldTurns).review }) {
-                throw RetainPreviousResult()
+            if (finalState != null) {
+                // Rejections and human corrections can change the category coverage after inference.
+                val supportedBefore = previous.filter {
+                    it.id >= 0 && !it.displayFact(oldLinks.getValue(it.id), original, oldTurns).review
+                }
+                if (supportedBefore.isNotEmpty() && (current.any { it.review } ||
+                        supportedBefore.any { before -> current.none { it.type == before.type } })) {
+                    throw RetainPreviousResult()
+                }
             }
 
             // Shared transaction: a failed replacement rolls back the old transcript,
@@ -401,6 +436,8 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
             "TURN_COUNT" to "Turns",
             "REVIEW_COUNT" to "For review",
             "OVERLAP_COUNT" to "Turns with overlapping voices",
+            "AUDIO_ONLY_COUNT" to "Overlap clips without words",
+            "SAVED_ACTION_COUNT" to "Tasks recovered from saved speech",
             "UNASSIGNED_COUNT" to "Turns with unknown speaker",
             "REVIEW_OVERLAP" to "Check overlapping speech",
             "REVIEW_OWNER" to "Check the owner",

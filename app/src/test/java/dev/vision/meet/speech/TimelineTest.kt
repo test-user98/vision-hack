@@ -176,6 +176,68 @@ class TimelineTest {
         assertEquals(turn.copy(speaker = "A"), alignSpeakers(listOf(turn), disjoint).single())
     }
 
+    @Test fun missingOverlapBeforeBetweenAndAfterWordsKeepsRealIdsAndPcmBounds() {
+        val words = listOf(Turn(1, 400, 900, "yes"), Turn(2, 1300, 1600, "हाँ"))
+        val spans = listOf(
+            SpeakerSpan(-300, 3000, 7), SpeakerSpan(-50, 400, 2),
+            SpeakerSpan(900, 1300, 2), SpeakerSpan(1600, 3000, 2),
+        )
+        val result = alignSpeakers(words, spans, durationMs = 2000)
+        assertEquals(listOf(
+            Turn(3, 0, 400, "", overlap = true, overlapVoices = "A,B"),
+            words[0].copy(speaker = "A"),
+            Turn(4, 900, 1300, "", overlap = true, overlapVoices = "A,B"),
+            words[1].copy(speaker = "A"),
+            Turn(5, 1600, 2000, "", overlap = true, overlapVoices = "A,B"),
+        ), result)
+        assertEquals(result, alignSpeakers(result, spans, durationMs = 2000))
+        val stale = Turn(3, 500, 1300, " ", overlap = true, overlapVoices = "X,Y")
+        assertEquals(result, alignSpeakers(words + stale, spans, durationMs = 2000))
+    }
+
+    @Test fun gapsSubtractTheUnionOfRecognisedCoverageEvenWithDuplicatedSpeakerDetections() {
+        val words = listOf(Turn(1, 200, 700, "yes"), Turn(2, 500, 900, "no"))
+        val first = SpeakerSpan(0, 1200, 4)
+        val spans = listOf(first, first, SpeakerSpan(0, 500, 8), SpeakerSpan(500, 1200, 8),
+            SpeakerSpan(10, 100, 8), SpeakerSpan(0, 1200, -1))
+        val result = alignSpeakers(words, spans, durationMs = 1099)
+        assertEquals(listOf(
+            Turn(3, 0, 200, "", overlap = true, overlapVoices = "A,B"),
+            words[0].copy(overlap = true, overlapVoices = "A,B"),
+            words[1].copy(overlap = true, overlapVoices = "A,B"),
+        ), result)
+        assertEquals(result, alignSpeakers(words, spans.reversed(), durationMs = 1099))
+    }
+
+    @Test fun simultaneousGroupAndChangingPairsNeverInventAnOwnerOrThreeWayExchange() {
+        val spans = listOf(
+            SpeakerSpan(0, 400, 9), SpeakerSpan(0, 400, 3), SpeakerSpan(0, 400, 5),
+            SpeakerSpan(500, 900, 9), SpeakerSpan(500, 700, 3), SpeakerSpan(700, 900, 5),
+        )
+        assertEquals(listOf(
+            Turn(1, 0, 400, "", overlap = true, overlapVoices = "A,B,C"),
+            Turn(2, 500, 900, "", overlap = true),
+        ), alignSpeakers(emptyList(), spans, durationMs = 1000))
+    }
+
+    @Test fun adjacentSoloVoicesAndSeparateBriefOverlapsAreNotMissingSpeechMarkers() {
+        val spans = listOf(
+            SpeakerSpan(0, 500, 2), SpeakerSpan(50, 450, 2), SpeakerSpan(500, 1200, 3),
+            SpeakerSpan(700, 899, 2), SpeakerSpan(900, 1099, 2), SpeakerSpan(0, 1200, -1),
+            SpeakerSpan(1300, 1800, 5), SpeakerSpan(1300, 1800, 3),
+        )
+        assertTrue(alignSpeakers(emptyList(), spans, durationMs = 1200).isEmpty())
+    }
+
+    @Test fun markerInsertionLeavesEveryWordSplitAndEvidenceIdIntact() {
+        val turn = Turn(1, 400, 1200, "yes हाँ", wordTimesMs = listOf(400, 800))
+        val spans = listOf(SpeakerSpan(0, 800, 2), SpeakerSpan(800, 1200, 7))
+        val split = alignSpeakers(listOf(turn), spans)
+        val marked = alignSpeakers(listOf(turn), spans + SpeakerSpan(50, 350, 7))
+        assertEquals(listOf(1L, 2L), split.map { it.id })
+        assertEquals(listOf(Turn(3, 50, 350, "", overlap = true, overlapVoices = "A,B")) + split, marked)
+    }
+
     @Test fun pcmUsesLittleEndianAcrossBlockBoundariesAndDropsOnlyAnIncompleteSample() {
         val file = temporary.newFile()
         val data = ByteBuffer.allocate(32773).order(ByteOrder.LITTLE_ENDIAN)

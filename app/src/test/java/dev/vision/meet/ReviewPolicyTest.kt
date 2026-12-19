@@ -74,4 +74,20 @@ class ReviewPolicyTest {
         assertNull(ReviewPolicy.suggest(detail.copy(skippedFactIds = setOf(task.id))))
         assertNull(ReviewPolicy.suggest(detail.copy(confirmedFactIds = setOf(task.id))))
     }
+
+    @Test fun shortInterruptedSpeechAndGapsCanBeReviewedOrDismissed() {
+        val clip = voice.copy(speaker = null, overlap = true)
+        val marker = Turn(8, 1100, 1500, "", overlap = true)
+        val detail = Detail(Meeting("demo", "Example", 100L, 2000, Stage.READY),
+            listOf(clip, marker), emptyList())
+        val suggestion = ReviewPolicy.suggest(detail)!!
+        assertEquals(marker, suggestion.turn)
+        assertNull(suggestion.factId)
+        val skip = TranscriptFeedback(TranscriptVote.SKIP)
+        assertEquals(clip, ReviewPolicy.suggest(detail.copy(feedback = mapOf(marker.id to skip)))?.turn)
+        assertNull(ReviewPolicy.suggest(detail.copy(feedback = mapOf(marker.id to skip, clip.id to skip))))
+        assertNull(ReviewPolicy.suggest(detail.copy(turns = listOf(marker),
+            facts = listOf(task.copy(id = -1, evidence = listOf(marker.id))), confirmedFactIds = setOf(-1))))
+        assertNull(ReviewPolicy.suggest(detail.copy(turns = listOf(marker.copy(endMs = marker.startMs)))))
+    }
 }

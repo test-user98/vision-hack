@@ -54,7 +54,8 @@ class SherpaSpeakers(root: File, private val speakerCount: Int? = null) : Speake
             engine.release()
         }
         check(spans.isNotEmpty()) { "No speaker activity detected" }
-        return alignSpeakers(turns, spans)
+        // PCM16 mono at 16 kHz. Overlap may continue beyond the last decoded word.
+        return alignSpeakers(turns, spans, durationMs = pcm.length() / 32L)
     }
 }
 

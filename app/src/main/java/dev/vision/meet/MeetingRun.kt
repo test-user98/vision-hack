@@ -265,8 +265,10 @@ internal class MeetingRun(private val context: Context, private val hub: Control
             if (retainedPrior) trace(id, "RETRY_RETAINED")
             // A retry can preserve corrections or suppress rejected claims. Count the saved outcome.
             val retained = if (retainedPrior) previous?.turns.orEmpty() else turns
-            trace(id, "TURN_COUNT", retained.size.toLong())
-            trace(id, "OVERLAP_COUNT", retained.count { it.overlap }.toLong())
+            val gaps = retained.count { it.audioOnlyOverlap }
+            trace(id, "TURN_COUNT", (retained.size - gaps).toLong())
+            trace(id, "OVERLAP_COUNT", (retained.count { it.overlap } - gaps).toLong())
+            trace(id, "AUDIO_ONLY_COUNT", gaps.toLong())
             trace(id, "UNASSIGNED_COUNT", retained.count { it.speaker == null && !it.overlap }.toLong())
             trace(id, "FINISH_MS", SystemClock.elapsedRealtime() - stoppedAt)
             // A display refresh failure must not overwrite the successfully committed result.

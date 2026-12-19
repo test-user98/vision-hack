@@ -28,6 +28,7 @@ internal object Grounding {
     private val conditional = Regex("""\b(?:if|unless|provided that|subject to|only when|agar)\b|अगर|यदि""",
         RegexOption.IGNORE_CASE)
     private val undertaking = Regex("""\b(?:will|shall|must|should)\b|['’]ll\b""", RegexOption.IGNORE_CASE)
+    private val personalNeed = Regex("""\bi (?:need|have) to\b""", RegexOption.IGNORE_CASE)
     private val combinedActors = Regex(
         """\b(?:and|or|ya|aur|या|और)\s+[\p{L}\p{M}]+\s+(?:will|shall|must|should)\b""", RegexOption.IGNORE_CASE,
     )
@@ -163,6 +164,10 @@ internal object Grounding {
             }) return null
         }
 
+        if (type == FactType.ACTION && old == null && source.any { SpokenObligations.inTurn(it).isNotEmpty() }) {
+            // Never fall back to a bag of words across independently identified obligations.
+            return SpokenObligations.resolve(id, text, source, proposedOwner, proposedDue, following)
+        }
         val transcript = normalise(source.joinToString(" ") { it.text })
         val claim = normalise(text)
         // Two matching nouns must never make the opposite instruction look verified.
@@ -214,6 +219,7 @@ internal object Grounding {
         // A date in a condition can refer to the condition itself. Two promises in
         // one recognition turn can have different owners. Let the listener resolve both.
         if (dependsOnCondition || source.any {
+                (it.speaker == null && personalNeed.containsMatchIn(it.text)) ||
                 undertaking.findAll(it.text).take(2).count() > 1 || combinedActors.containsMatchIn(it.text)
             }) {
             return Fact(id, type, text, refs, review = true)

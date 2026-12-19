@@ -1,6 +1,7 @@
 package dev.vision.meet.speech
 
 import dev.vision.meet.Turn
+import dev.vision.meet.audioOnlyOverlap
 import kotlin.math.roundToLong
 
 private val WORD = Regex("""\S+""")
@@ -90,19 +91,26 @@ private fun attribute(from: Long, to: Long, spans: List<SpeakerSpan>): Attributi
     return Attribution(if (ambiguous) null else best.key, false)
 }
 
-/** Run before facts are generated. IDs are assigned once after all splits. */
-internal fun alignSpeakers(turns: List<Turn>, rawSpans: List<SpeakerSpan>): List<Turn> {
-    val spans = rawSpans.filter { it.endMs > it.startMs && it.speaker >= 0 }
-        .sortedBy { it.startMs }
+private fun Map<Int, String>.labels(group: Set<Int>?) =
+    group?.let { voices -> filterKeys { id -> id in voices }.values.joinToString(",") }
+
+/** Run before facts are generated. Audio-only gaps never renumber recognised lines. */
+internal fun alignSpeakers(
+    turns: List<Turn>, rawSpans: List<SpeakerSpan>,
+    durationMs: Long = turns.maxOfOrNull { it.endMs } ?: 0L,
+): List<Turn> {
+    val spans = rawSpans.mapNotNull { span ->
+        val start = maxOf(0L, span.startMs)
+        val end = minOf(durationMs, span.endMs)
+        if (end > start && span.speaker >= 0) SpeakerSpan(start, end, span.speaker) else null
+    }.sortedBy { it.startMs }
     val names = spans.map { it.speaker }.distinct().mapIndexed { i, voice ->
         voice to if (i < 26) ('A' + i).toString() else (i + 1).toString()
     }.toMap()
-    // Use the same first-appearance order as solo lines, independent of cluster IDs.
-    fun Attribution.labels() = participants?.let { group ->
-        names.filterKeys { it in group }.values.joinToString(",")
-    }
     val output = mutableListOf<Turn>()
     for (turn in turns) {
+        // Regenerate old gap markers from the current acoustic evidence.
+        if (turn.audioOnlyOverlap) continue
         val local = spans.filter { it.startMs < turn.endMs && it.endMs > turn.startMs }
         val times = turn.wordTimesMs
         val words = WORD.findAll(turn.text).map { it.range.first }.toList()
@@ -115,7 +123,7 @@ internal fun alignSpeakers(turns: List<Turn>, rawSpans: List<SpeakerSpan>): List
             val tag = attribute(turn.startMs, turn.endMs, local)
             output.add(turn.copy(
                 id = output.size + 1L, speaker = if (turn.overlap) null else tag.speaker?.let { names[it] },
-                overlap = turn.overlap || tag.overlap, overlapVoices = tag.labels(),
+                overlap = turn.overlap || tag.overlap, overlapVoices = names.labels(tag.participants),
             ))
             continue
         }
@@ -133,7 +141,7 @@ internal fun alignSpeakers(turns: List<Turn>, rawSpans: List<SpeakerSpan>): List
                 endMs = times.getOrNull(until) ?: turn.endMs,
                 text = turn.text.substring(words[first], end).trimEnd(),
                 speaker = tag.speaker?.let { names[it] }, overlap = tag.overlap,
-                overlapVoices = tag.labels(),
+                overlapVoices = names.labels(tag.participants),
                 wordTimesMs = times.subList(first, until).toList(),
             ))
         }
@@ -151,5 +159,54 @@ internal fun alignSpeakers(turns: List<Turn>, rawSpans: List<SpeakerSpan>): List
         }
         emit(times.size, checkNotNull(previous))
     }
-    return output
+    if (names.size > 1) addOverlapGaps(output, spans, names)
+    return output.sortedBy { it.startMs }
+}
+
+// A null voice marks a recognised interval. Counts handle nested and duplicate spans.
+private data class Boundary(val time: Long, val voice: Int?, val delta: Int)
+
+private fun addOverlapGaps(
+    output: MutableList<Turn>, spans: List<SpeakerSpan>, names: Map<Int, String>,
+) {
+    val edges = buildList {
+        for (span in spans) {
+            add(Boundary(span.startMs, span.speaker, 1))
+            add(Boundary(span.endMs, span.speaker, -1))
+        }
+        for (turn in output) {
+            if (turn.endMs <= turn.startMs) continue
+            add(Boundary(turn.startMs, null, 1))
+            add(Boundary(turn.endMs, null, -1))
+        }
+    }.sortedBy { it.time }
+
+    val active = mutableMapOf<Int, Int>()
+    var covered = 0
+    var start: Long? = null
+    var group: Set<Int>? = null
+    for ((index, edge) in edges.withIndex()) {
+        val voice = edge.voice
+        if (voice == null) covered += edge.delta else {
+            val count = active.getOrDefault(voice, 0) + edge.delta
+            if (count == 0) active.remove(voice) else active[voice] = count
+        }
+        // Apply all changes at a timestamp together. Adjacent spans never overlap.
+        if (edges.getOrNull(index + 1)?.time == edge.time) continue
+        if (covered == 0 && active.size >= 2) {
+            if (start == null) {
+                start = edge.time
+                group = active.keys.toSet()
+            } else if (group != active.keys) {
+                // Continuous overlap, changing participants. Never infer a larger group.
+                group = null
+            }
+        } else if (start != null) {
+            if (edge.time - start >= 200L) {
+                output.add(Turn(output.size + 1L, start, edge.time, "", overlap = true,
+                    overlapVoices = names.labels(group)))
+            }
+            start = null
+        }
+    }
 }

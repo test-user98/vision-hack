@@ -13,6 +13,8 @@ internal fun keepExistingResult(
     // User-created actions are reconciled separately with their original source in RoomStore.
     val generated = previous.facts.filter { it.id >= 0 }
     if (generated.isNotEmpty() && (facts.isEmpty() || hasWarning)) return true
+    // An otherwise successful summary-only retry must not discard every verified task.
+    if (generated.any { prior -> !prior.review && facts.none { it.type == prior.type && !it.review } }) return true
     // Review is a property of the proposed evidence, even if an adapter emitted no warning.
     if (generated.any { !it.review } && facts.any { it.review }) return true
     return previous.turns.any { it.speaker != null } && labelled.none { it.speaker != null }

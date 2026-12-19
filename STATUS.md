@@ -6,7 +6,11 @@ Continue the Vision Hack build in the vision-hack checkout, branch main. Read th
 
 ## Running now
 
-19 December 2026, 15:51 IST. GitHub [CI 50474992262](https://github.com/test-user98/vision-hack/actions/runs/50474992262) passed on 35e148b. A second S25 run on that app also passed 40 checks, with 35.08% five-minute English WER and the same speaker counts. The new follow-up restores common English promise spellings after a Hindi switch. A generated action based on that reading needs independent matching of the verb and object. Added two phone tests for calendar start and automatic actions with an overlapping line. Host 112/112, JVM 157/157, Android tests compiled. Verify the 42 phone checks on the follow-up before claiming deployment. No live model default change. Trelis files passed local preflight only.
+19 December 2026, 16:08 IST. The last installed version f1dfffb passed [CI](https://github.com/test-user98/vision-hack/actions/runs/50475908018), 42 S25 checks and the fixed three-speaker text check. Two short Hinglish reference clips had 33.81% raw WER. No new speech model is promoted.
+
+The next build opens Notes & tasks after Stop and on normal reopen. When a usable highlight is absent and no point exists, it can show the verified outcomes as a labelled recap. Dated obligations, multiple tasks in a caption, object-first wording and spoken amendments have targeted tests. Opening a completed actionless meeting can recover clear tasks from the existing words. Rejections and disputes block that backfill. Automatic notes exclude audio-only markers. The transcript retains the marker and can play it or accept a manual action.
+
+Current verification includes independent code review, 171 JVM tests, 113 Python tests, compilation of Android tests and two synthetic pipeline probes. The overlap probe checked 73 PCM seeks across 10 cases. The two-person probe exercised 13 caption variations with controlled drafts. Still to verify on this build are 47 on-device checks, the 3-speaker control, an English recording and the two-speaker installed-model check. Results under ignored .local stay separate from meeting content. The offline app has no mail or outbound data transfer.
 
 ## S25 verified baseline
 

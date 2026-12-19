@@ -280,4 +280,23 @@ class PipelineTest {
         assertEquals(listOf(labelled), f.labels)
         assertTrue(f.facts.isEmpty())
     }
+
+    @Test fun overlapGapsRemainPlayableWithoutAddingALineToThePromptOrEvidence() = runTest {
+        val marker = Turn(12, 100, 500, "", overlap = true, overlapVoices = "B,C")
+        for (badCitation in listOf(false, true)) {
+            val f = Fixture()
+            f.file.writeBytes(ByteArray(16_000))
+            f.classify = { listOf(labelled, marker) }
+            f.extract = { spoken ->
+                assertEquals(listOf(labelled), spoken)
+                listOf(if (badCitation) action.copy(evidence = listOf(marker.id)) else action)
+            }
+            f.replay()
+            assertEquals(listOf(labelled, marker), f.labels)
+            if (badCitation) {
+                f.assertWarned("NOTES_FAILED")
+                assertTrue(f.facts.isEmpty())
+            } else assertEquals(listOf(action), f.facts)
+        }
+    }
 }
