@@ -1,0 +1,157 @@
+"""Synthetic references, local WAVs and mocked USB only."""
+
+import contextlib
+import hashlib
+import io
+import json
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+import wave
+
+from tools import deploy, measure, rehearse
+
+
+def response(**changes):
+    row = dict.fromkeys(measure.SCORES, 0)
+    row.update(ok=1, duration_ms=100, asr_ms=25, diarization_ms=10, ref_words=1, hyp_words=1,
+               ref_speakers=1, hyp_speakers=1, speaker_00=1)
+    row.update(changes)
+    return (f"INSTRUMENTATION_STATUS: scores={json.dumps(row)}\n"
+            "INSTRUMENTATION_STATUS_CODE: 0\nINSTRUMENTATION_CODE: -1\n")
+
+
+class MeasureTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.samples = b"\x01\x00" * 1600
+        for index in range(1, 6):
+            with wave.open(str(self.root / f"PRIVATE-{index}.wav"), "wb") as out:
+                out.setparams((1, 2, 16000, 0, "NONE", "PCM"))
+                out.writeframes(self.samples * index)
+        self.refs = self.root / "PRIVATE.json"
+        self.words = {str(i): [[0, 100*i, "A", f"PRIVATE_WORD_{i}"]] for i in (1, 2, 4, 5)}
+        self.refs.write_text(json.dumps(self.words))
+        self.uploads, self.removed, self.commands = [], [], []
+        self.issue = ""
+        self.english = False
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.phone_type = stack.enter_context(patch.object(deploy, "Phone"))
+        self.phone = self.phone_type.return_value
+        self.phone.adb.side_effect = self.adb
+        self.phone.private.side_effect = self.private
+        stack.enter_context(patch.object(deploy.speech_models, "digest", side_effect=["a"*64, "b"*64]))
+        stack.enter_context(patch.object(rehearse, "verify_apk"))
+        stack.enter_context(patch.object(rehearse, "run_test", side_effect=self.instrument))
+
+    def adb(self, *args):
+        if args == ("install", "-r", "-t", str(rehearse.TEST_APK)):
+            return "Success"
+        self.assertEqual(args[:2], ("shell", "-T"))
+        if args[2] == deploy.SERVICE_CHECK:
+            return "unknown" if self.issue == "busy" else "idle"
+        test = "pm path dev.vision.meet.test" in args[2]
+        self.assertIn(("b" if test else "a") * 64, args[2])
+        return "mismatch" if self.issue == ("test" if test else "app") else "match"
+
+    def private(self, cmd, source=None):
+        if cmd in ("test -d .", "umask 077; mkdir -p no_backup/rehearsal"):
+            return ""
+        if cmd.startswith("test ! -e "):
+            self.stem = cmd.split()[3][:-4]
+            self.token = str(uuid.UUID(Path(self.stem).name))
+            self.assertEqual(self.stem, "no_backup/rehearsal/" + self.token)
+            if self.issue == "collision":
+                raise subprocess.CalledProcessError(1, "PRIVATE")
+        elif source:
+            self.uploads.append(source.read())
+            if self.issue == "transfer" and cmd.endswith(".json"):
+                raise OSError("PRIVATE")
+        elif "sha256sum" in cmd:
+            self.assertIn(hashlib.sha256(self.uploads[-1]).hexdigest(), cmd)
+            self.assertIn("-eq " + str(len(self.uploads[-1])), cmd)
+            return "mismatch" if self.issue == "size" else "match"
+        elif cmd == f"rm -f {self.stem}.pcm {self.stem}.json":
+            self.removed.append(self.stem)
+        else:
+            self.fail("Unexpected private command")
+
+    def instrument(self, phone, cmd, timeout):
+        self.commands.append(cmd)
+        self.assertEqual(shlex.split(cmd)[:14], [
+            "am", "instrument", "-w", "-r", "-e", "class", measure.TEST,
+            "-e", "fixture", self.token, "-e", "hint", "en" if self.english else "auto", rehearse.RUNNER,
+        ])
+        if self.issue == "timeout":
+            raise subprocess.TimeoutExpired("PRIVATE", timeout)
+        if self.issue == "schema":
+            return response(unknown="PRIVATE")
+        return response(duration_ms=len(self.uploads[-2]) // 32, ok=int(self.issue != "failed"))
+
+    def call(self, *args, expected=0):
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["measure", "--directory", str(self.root), "--references", str(self.refs), *args]
+        with patch("sys.argv", argv), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = measure.main()
+        self.assertEqual(rc, expected, err.getvalue())
+        self.assertNotIn("PRIVATE", out.getvalue() + err.getvalue())
+        return [json.loads(line) for line in out.getvalue().splitlines()]
+
+    def test_only_matched_inputs_upload_and_no_other_reference_words(self):
+        rows = self.call()
+        selected = [1, 2, 4, 5]
+        self.assertEqual([r["fixture"] for r in rows], selected)
+        self.assertEqual(self.uploads[::2], [self.samples * i for i in selected])
+        self.assertEqual([json.loads(data) for data in self.uploads[1::2]], [self.words[str(i)] for i in selected])
+        self.assertEqual(len(set(self.removed)), 4)
+        self.assertEqual(set(rows[0]), measure.SCORES.union({"fixture"}))
+
+    def test_english_and_repeated_selection(self):
+        self.english = True
+        rows = self.call("--english", "--fixture", "4", "--fixture", "4")
+        self.assertEqual([r["fixture"] for r in rows], [4])
+        self.assertEqual(len(self.uploads), 2)
+
+    def test_unmatched_or_malformed_stops_before_phone(self):
+        self.call("--fixture", "3", expected=1)
+        for invalid in ({"1": [[0, 101, "A", "word"]]}, {"1": []}, {"1": [[True, 10, "A", "test"]]},
+                        {"1": [[0, 99, "PRIVATE_NAME", "word"]]}, {"1": [[0, 99, "A", "🌊"*81]]},
+                        {"1": [[0, 99, "A", "word"]]*12001}, {"1": [[0, 99, "C", "x"*160]]*3300},
+                        {"1": [[0, 99, "D", "\x01"*160]]*2500}):
+            self.refs.write_text(json.dumps(invalid))
+            self.call(expected=1)
+        self.phone_type.assert_not_called()
+
+    def test_unsafe_device_or_collision_blocks_upload(self):
+        for issue in ("busy", "test", "app", "collision"):
+            self.issue = issue
+            deploy.speech_models.digest.side_effect = ["a"*64, "b"*64]
+            self.call(expected=1)
+        self.assertFalse(self.uploads or self.removed)
+
+    def test_transfer_timeout_wrong_schema_failure_always_cleanup_both(self):
+        for issue in ("transfer", "size", "timeout", "schema", "failed"):
+            self.issue = issue
+            self.removed.clear()
+            deploy.speech_models.digest.side_effect = ["a"*64, "b"*64]
+            self.call("--fixture", "1", expected=1)
+            self.assertEqual(self.removed, [self.stem])
+
+    def test_device_filter_and_numeric_validation(self):
+        raw = response(unknown=1) + response(ref_words="PRIVATE") + response()
+        cmd = 'am() { printf "%s" "$FIXTURE"; }\n' + measure.command(str(uuid.uuid4()), False)
+        out = subprocess.check_output(["/bin/sh", "-c", cmd], env={"FIXTURE": raw}, text=True)
+        self.assertNotIn("PRIVATE", out)
+        clip = rehearse.fixtures(self.root)[0]
+        self.assertEqual(measure.scores(out, clip)["ref_words"], 1)
+        for invalid in (dict(speaker_00=0), dict(hyp_words=5), dict(asr_ms=-1),
+                        dict(ref_speakers=2), dict(duration_ms=3), dict(ref_words=True), dict(speaker_36=1)):
+            with self.assertRaises(rehearse.Refused):
+                measure.scores(response(**invalid), clip)

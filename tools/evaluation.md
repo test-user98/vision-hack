@@ -92,3 +92,20 @@ After installation, to check the synthetic meeting and only the five-minute clip
 ```sh
 python3 tools/rehearse.py --directory "$HOME/Desktop/your-test-wavs" --quality --paced --fixture 4
 ```
+
+## Reference-based speech and speaker checks
+
+Use an external, private JSON file. Its keys are decimal fixture numbers from the shortest-first WAV list. Each value is a list of reference words. Each word contains start and end in milliseconds relative to that clip, a reference speaker from A to D and the word. For example, a fictional one-word reference is `{"1":[[110,430,"B","Hello"]]}`. Confirm the file order and clip offsets first. Keep the reference file outside Git. Do not include any recording without its own verified annotation.
+
+```sh
+./gradlew :app:assembleDebugAndroidTest
+python3 tools/measure.py --directory "$HOME/Desktop/your-test-wavs" --references .local/ami-check/reference.json
+```
+
+This opt-in benchmark requires a matching, idle, installed debug app. It replaces only the test APK. It sends the selected audio and annotations to a private temporary UUID on the phone. The production recogniser and speaker pass run first. The scorer uses the reference only afterwards. It skips the notes model, microphone and UI. Only aggregate numbers come back. Use `--fixture 4` to measure one input or `--english` to evaluate a fixed language hint. Do not run other phone tests in parallel.
+
+- RTFx is audio duration divided by transcription time, including recogniser start and shutdown. Use the ratio of totals across recordings. Exclude diarisation and note generation.
+- Strict word error rate is substitutions plus deletions plus insertions divided by the number of reference words. Normalise case, punctuation, decimal digits and Unicode. Preserve Hindi vowel marks, contractions and script differences. Use chronological word order even during overlap. An entirely missing quiet speaker will count heavily. Different concurrent word orders can both be intelligible while still scoring differently.
+- The four rows of speaker_00 through speaker_35 correspond to anonymous reference voices. The first four columns correspond to predicted voices after the best one-to-one mapping for that recording. Column 4 covers unmatched predictions. Column 5 covers gaps, ambiguous, overlapping or unlabelled predictions. Each reference word is checked at its midpoint against the labelled turn intervals, independently of whether the word was recognised correctly. Divide the first four diagonal cells by ref_words for overall agreement. Report abstentions separately. This is a word-midpoint score, distinct from time-based diarisation error rate or calibrated model confidence.
+
+The English development references use the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/download/) manual annotations v1.6.2, © University of Edinburgh and AMI Consortium, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Word intervals were clipped to the source times declared in WAV metadata, converted to milliseconds and sorted, with punctuation removed. Independently checked the resulting activity against the [BUTSpeechFIT word-only RTTM references](https://github.com/BUTSpeechFIT/AMI-diarization-setup) described by Landini, Profant, Diez and Burget. No annotations, hypotheses or audio are included in the repository.
