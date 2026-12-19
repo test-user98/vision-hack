@@ -6,17 +6,17 @@ Continue the Vision Hack build in the vision-hack checkout, branch main. Read th
 
 ## Running now
 
-19 Dec 2026, 12:56 IST. The seven default models and runtime passed file verification on the Mac. Homebrew stopped with a checksum mismatch. The revised setup installs a verified Corretto JDK and SDK into .tools. Check .local/speech-setup.log, .local/notes-setup.log and .tools/sdk. External PIDs are unavailable from the restricted shell. No user measurement is available from the phone yet.
+19 Dec 2026, 12:58 IST. The seven default models and runtime passed file verification on the Mac. Homebrew stopped with a checksum mismatch. The revised setup installs a verified Corretto JDK and SDK into .tools. Check .local/speech-setup.log, .local/notes-setup.log and .tools/sdk. External PIDs are unavailable from the restricted shell. No user measurement is available from the phone yet.
 
 ## Queued
 
 1. Verify Java and the SDK. Android build and tests are required before deployment.
 2. Install privately via tools/deploy.py after authorising the connected phone. Rehearse cold restart, speaker overlap, review, replay and deletion offline.
-3. Confirm source publication and GitHub CI. Never force push. Follow [acceptance criteria](rollout.md) before calling the product ready.
+3. First public push confirmed at 921c2d9. Publish the fixes and confirm GitHub CI. Never force push. Follow [acceptance criteria](rollout.md) before calling the product ready.
 
 ## Evidence
 
-Ten incremental source commits including delivery docs. The optional extra speech encoder is excluded from the first installation. Samsung exposes MTP and an ADB interface. Independent reviews covered the adapters, coordinator, UX, Room and host utilities. 29 host tests passed, including mock deployment and isolated Git handoff. 44 JVM and 19 Android tests are written and awaiting a toolchain.
+Eleven initial commits on GitHub. The first CI run passed host checks but lacked sdkmanager. CI setup and local Java recovery changes are staged separately. The optional extra speech encoder is excluded from the first installation. Samsung exposes MTP and an ADB interface. Independent reviews covered the adapters, coordinator, UX, Room and host utilities. 29 host tests passed, including mock deployment and isolated Git handoff. 44 JVM and 19 Android tests are written and awaiting a toolchain.
 
 ## Blockers
 
