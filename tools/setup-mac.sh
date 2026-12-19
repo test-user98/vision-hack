@@ -18,6 +18,7 @@ fetch_verified() {
   echo "Fetching $file"
   for attempt in 1 2 3; do
     if ! matches_sha "$file.part" "$hash"; then
+      if [[ "$attempt" == 3 ]]; then rm -f "$file.part"; fi
       if ! curl -qfsSL --connect-timeout 30 --proto '=https' --proto-redir '=https' \
            --continue-at - -o "$file.part" "$url"; then
         echo "Transfer interrupted. Retrying $file" >&2
@@ -45,6 +46,7 @@ install_sdk_tools() {
   mkdir -p "$ANDROID_HOME/cmdline-tools"
   unpack="$(mktemp -d .tools/sdkpack.XXXXXX)"
   unzip -q "$zip" -d "$unpack"
+  [[ ! -e "$ANDROID_HOME/cmdline-tools/latest" ]] || { echo "Existing Android command line tools directory is incomplete." >&2; return 1; }
   mv "$unpack/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
   test -x "$sdkmanager"
 }
@@ -61,15 +63,18 @@ install_java() {
   done
   case "$(uname -m)" in
     arm64) machine=aarch64; hash=3e566c5b2760dc4f2199ac68b09a1b7c5381f228a336f3514a1aad4c113d474a ;;
-    x86_64) machine=x64; hash=e91d8d38fe7af1e13ddde5c65d6c0cdd62d68fe091e9003464f5b45c422fb683 ;;
+    x86_64) machine=x64; hash=83095d9de2fe412151eede49e0373eeb5290bc0b82cc60cedb35e1da2d0a5ecc ;;
     *) echo "Unsupported Mac. Supply JAVA_HOME for JDK 21." >&2; return 1 ;;
   esac
   archive="amazon-corretto-21.0.13.1.2-macosx-$machine.tar.gz"
   fetch_verified ".tools/$archive" "$hash" "https://corretto.aws/downloads/resources/21.0.13.1.2/$archive"
   unpack="$(mktemp -d .tools/jdkpack.XXXXXX)"
-  tar -xzf ".tools/$archive" -C "$unpack" --strip-components 1
-  test -x "$unpack/Contents/Home/bin/javac"
-  mv "$unpack" .tools/jdk
+  tar -xzf ".tools/$archive" -C "$unpack"
+  local compiler
+  compiler="$(find "$unpack" -type f -path '*/Contents/Home/bin/javac' -print -quit)"
+  [[ -n "$compiler" && -x "$compiler" ]] || { echo "Invalid Java archive layout." >&2; return 1; }
+  [[ ! -e .tools/jdk ]] || { echo "Existing .tools/jdk directory is incomplete." >&2; return 1; }
+  mv "${compiler%/Contents/Home/bin/javac}" .tools/jdk
   export JAVA_HOME="$PWD/.tools/jdk/Contents/Home"
 }
 
