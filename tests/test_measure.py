@@ -93,6 +93,8 @@ class MeasureTest(unittest.TestCase):
             raise subprocess.TimeoutExpired("PRIVATE", timeout)
         if self.issue == "schema":
             return response(unknown="PRIVATE")
+        if isinstance(json.loads(self.uploads[-1]), dict):
+            return response(duration_ms=len(self.uploads[-2]) // 32, ref_speakers=0, speaker_00=0)
         return response(duration_ms=len(self.uploads[-2]) // 32, ok=int(self.issue != "failed"))
 
     def call(self, *args, expected=0):
@@ -103,6 +105,51 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(rc, expected, err.getvalue())
         self.assertNotIn("PRIVATE", out.getvalue() + err.getvalue())
         return [json.loads(line) for line in out.getvalue().splitlines()]
+
+    def test_pinned_audio_keeps_original_ids_when_shorter_files_arrive(self):
+        pins = {i: hashlib.sha256(self.samples * int(i)).hexdigest() for i in self.words}
+        self.refs.with_suffix(".sha256.json").write_text(json.dumps(pins))
+        with wave.open(str(self.root / "new.wav"), "wb") as out:
+            out.setparams((1, 2, 16000, 0, "NONE", "PCM"))
+            out.writeframes(self.samples[:1600])
+        result = self.call("--fixture", "4")
+        self.assertEqual(result[0]["fixture"], 4)
+        self.assertEqual(self.uploads[0], self.samples * 4)
+
+    def test_ambiguous_pinned_recording_stops_before_usb(self):
+        pins = {i: hashlib.sha256(self.samples * int(i)).hexdigest() for i in self.words}
+        self.refs.with_suffix(".sha256.json").write_text(json.dumps(pins))
+        (self.root / "duplicate.wav").write_bytes((self.root / "PRIVATE-4.wav").read_bytes())
+        self.assertEqual(self.call(expected=1), [])
+        self.phone_type.assert_not_called()
+
+    def test_untimed_text_requires_pin_and_keeps_matrix_empty(self):
+        text = {"text": "PRIVATE सोमवार को review करेंगे"}
+        self.refs.write_text(json.dumps({"1": text}))
+        self.call(expected=1)
+        self.phone_type.assert_not_called()
+        self.refs.write_text(json.dumps({"7": text}))
+        pins = {"7": hashlib.sha256(self.samples * 2).hexdigest()}
+        self.refs.with_suffix(".sha256.json").write_text(json.dumps(pins))
+        row, = self.call("--fixture", "7")
+        self.assertEqual(json.loads(self.uploads[1]), text)
+        self.assertEqual(self.uploads[0], self.samples * 2)
+        self.assertEqual((row["fixture"], row["ref_speakers"], row["hyp_speakers"]), (7, 0, 1))
+        self.assertEqual(sum(row[k] for k in measure.MATRIX), 0)
+        self.assertEqual(len(self.removed), 1)
+
+    def test_reference_mode_must_match_scores_and_text_schema(self):
+        clip = rehearse.fixtures(self.root)[0]
+        for timed, raw in [(True, response(ref_speakers=0, speaker_00=0)), (False, response()),
+                           (False, response(ref_speakers=0)), (False, response(speaker_00=0))]:
+            with self.assertRaises(rehearse.Refused):
+                measure.scores(raw, clip, timed=timed)
+        pins = {"1": hashlib.sha256(self.samples).hexdigest()}
+        self.refs.with_suffix(".sha256.json").write_text(json.dumps(pins))
+        for bad in ({"text": " "}, {"text": 1}, {"text": "PRIVATE", "start": 1}, {"text": "x"*524289}):
+            self.refs.write_text(json.dumps({"1": bad}))
+            self.call(expected=1)
+        self.phone_type.assert_not_called()
 
     def test_only_matched_inputs_upload_and_no_other_reference_words(self):
         rows = self.call()

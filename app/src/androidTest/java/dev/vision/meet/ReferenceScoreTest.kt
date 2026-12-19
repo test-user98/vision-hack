@@ -21,6 +21,12 @@ class ReferenceScoreTest {
         assertEquals(1L, score["insertions"])
         assertEquals(0L, score["deletions"])
         assertEquals(0L, score["substitutions"])
+        val untimed = ReferenceScore.transcriptOnly(reference.joinToString(" ") { it.text }, predicted)
+        assertEquals(score["ref_words"], untimed["ref_words"])
+        assertEquals(score["insertions"], untimed["insertions"])
+        assertEquals(0L, untimed["ref_speakers"])
+        assertEquals(0L, untimed.filterKeys { it.startsWith("speaker_") }.values.sum())
+        assertThrows(IllegalArgumentException::class.java) { ReferenceScore.transcriptOnly("", predicted) }
         assertEquals(7L, score["speaker_00"])
         assertEquals(1L, ReferenceScore.score(listOf(word(1, "की")), listOf(word(1, "कि")))["substitutions"])
     }

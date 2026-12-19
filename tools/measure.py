@@ -2,7 +2,8 @@
 """Score referenced WAVs on the installed debug app. Build :app:assembleDebugAndroidTest first.
 
 Only numeric error counts, timings and a speaker matrix return over USB.
-Indices are one-based, shortest first, exactly as in tools/rehearse.py.
+An adjacent .sha256.json pins original fixture IDs to PCM digests. Otherwise
+indices are one-based, shortest first, exactly as in tools/rehearse.py.
 """
 
 import argparse
@@ -40,22 +41,53 @@ def unique_keys(pairs):
     return data
 
 
-def selected(directory, references, requested):
-    with os.fdopen(os.open(references, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+def read_map(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size > 8 * 1024 * 1024:
             raise rehearse.Refused("Expected a regular reference JSON file.")
         refs = json.load(stream, object_pairs_hook=unique_keys)
     if not isinstance(refs, dict) or any(not re.fullmatch(r"[1-9][0-9]*", k) for k in refs):
         raise rehearse.Refused("Expected numeric reference indices.")
+    return refs
+
+
+def selected(directory, references, requested):
+    refs = read_map(references)
     clips = rehearse.fixtures(directory)
-    indices = set(requested or (int(k) for k in refs if int(k) <= len(clips)))
-    if not indices or any(i < 1 or i > len(clips) or str(i) not in refs for i in indices):
+    try:
+        hashes = read_map(references.with_suffix(".sha256.json"))
+    except FileNotFoundError:
+        hashes = None
+        by_id = {i: clip for i, clip in enumerate(clips, 1) if str(i) in refs}
+    else:
+        if (hashes.keys() != refs.keys()
+                or any(not isinstance(h, str) or not re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes.values())
+                or len(set(hashes.values())) != len(hashes)):
+            raise rehearse.Refused("Expected one unique PCM digest per reference index.")
+        by_id = {}
+        for key, digest in hashes.items():
+            matches = [clip for clip in clips if clip.digest.hex() == digest]
+            if len(matches) != 1:
+                raise rehearse.Refused("Referenced audio is missing, changed or duplicated.")
+            by_id[int(key)] = matches[0]
+    indices = set(requested or by_id)
+    if not indices or not indices.issubset(by_id):
         raise rehearse.Refused("No matching reference for a requested fixture.")
     jobs = []
     for i in sorted(indices):
-        clip, rows = clips[i - 1], refs[str(i)]
-        if not isinstance(rows, list) or not 1 <= len(rows) <= 12_000:
+        clip, reference = by_id[i], refs[str(i)]
+        if isinstance(reference, dict):
+            if hashes is None:
+                raise rehearse.Refused("Untimed references require a companion PCM digest file.")
+            text = reference.get("text")
+            if (reference.keys() != {"text"} or not isinstance(text, str) or not text.strip()
+                    or len(text.encode("utf-16-le")) // 2 > 524_288):
+                raise rehearse.Refused("Invalid untimed reference.")
+            rows = ()
+        elif isinstance(reference, list) and 1 <= len(reference) <= 12_000:
+            rows = reference
+        else:
             raise rehearse.Refused("Expected between one and 12,000 reference rows.")
         total_units = 0
         for row in rows:
@@ -70,7 +102,7 @@ def selected(directory, references, requested):
             total_units += units
             if units > 160 or total_units > 524_288:
                 raise rehearse.Refused("Reference text exceeds the benchmark limits.")
-        payload = json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()
+        payload = json.dumps(reference, ensure_ascii=False, separators=(",", ":")).encode()
         if len(payload) > 2_000_000:
             raise rehearse.Refused("Selected reference is too large.")
         jobs.append((i, clip, payload))
@@ -82,14 +114,14 @@ def command(token, english):
     return rehearse.filtered_command(TEST, extras, "scores", SCORES)
 
 
-def scores(output, clip):
+def scores(output, clip, timed=True):
     row = rehearse.read_metrics(output, "scores", SCORES)
     if min(row.values()) < 0 or row["duration_ms"] != clip.stats["duration_ms"]:
         raise rehearse.Refused("Invalid benchmark counters or duration.")
     voices = sum(any(row[f"speaker_{r}{c}"] for c in range(6)) for r in range(4))
     if row["ok"] and (voices != row["ref_speakers"] or not row["ref_words"]
                       or not row["asr_ms"] or not row["diarization_ms"]
-                      or row["ref_words"] != sum(row[key] for key in MATRIX)
+                      or sum(row[key] for key in MATRIX) != (row["ref_words"] if timed else 0)
                       or row["ref_words"] - row["deletions"] != row["hyp_words"] - row["insertions"]
                       or row["substitutions"] + row["deletions"] > row["ref_words"]):
         raise rehearse.Refused("Inconsistent error counts or speaker matrix.")
@@ -132,7 +164,8 @@ def measure(phone, clip, payload, english, digests):
             upload(phone, reference, words, len(payload), hashlib.sha256(payload).hexdigest())
             check_pair(phone, *digests)
             output = rehearse.run_test(phone, command(token, english), clip.stats["duration_ms"] / 1000 + 240)
-            return scores(output, clip)
+            # The exact compact JSON uploaded above determines the expected mode.
+            return scores(output, clip, timed=payload.startswith(b"["))
         finally:
             try:
                 phone.private(f"rm -f {audio} {reference}")
@@ -146,6 +179,7 @@ def main():
     parser.add_argument("--references", type=Path, required=True)
     parser.add_argument("--fixture", type=int, action="append", help="Repeat to select multiple referenced clips")
     parser.add_argument("--english", action="store_true", help="Force English recognition instead of Auto")
+    parser.add_argument("--check-app", action="store_true", help="Run isolated app tests before scoring")
     args = parser.parse_args()
     try:
         jobs = selected(args.directory, args.references, args.fixture)
@@ -158,12 +192,23 @@ def main():
         phone.private("test -d .")
         if "Success" not in phone.adb("install", "-r", "-t", str(rehearse.TEST_APK)).splitlines():
             raise rehearse.Refused("Android test APK installation failed.")
-        phone.private("umask 077; mkdir -p no_backup/rehearsal")
         failed = False
+        if args.check_app:
+            if __package__:
+                from . import device_checks
+            else:
+                import device_checks
+            check_pair(phone, *digests)
+            failed = not device_checks.check(phone)
+        phone.private("umask 077; mkdir -p no_backup/rehearsal")
         for i, clip, payload in jobs:
             result = measure(phone, clip, payload, args.english, digests)
             print(json.dumps({"fixture": i, **result}), flush=True)
             failed |= result["ok"] == 0
+        if args.check_app:
+            check_pair(phone, *digests)
+            launched = phone.adb("shell", "am", "start", "-W", "-n", "dev.vision.meet/.MainActivity")
+            failed |= "Status: ok" not in launched
         return int(failed)
     except rehearse.Refused as exc:
         print(str(exc), file=sys.stderr)

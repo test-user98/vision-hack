@@ -46,8 +46,14 @@ class ReferenceReplayTest {
             output["duration_ms"] = duration
             val annotations = input("json")
             require(annotations.length() in 1L..2_000_000L)
-            val rows = JSONArray(annotations.readText())
-            require(rows.length() in 1..12_000)
+            val annotation = annotations.readText().trim()
+            val transcript = if (annotation.startsWith("{")) {
+                val fields = JSONObject(annotation)
+                require(fields.length() == 1)
+                (fields.get("text") as String).also { require(it.isNotBlank() && it.length <= 524_288) }
+            } else null
+            val rows = if (transcript == null) JSONArray(annotation) else JSONArray()
+            if (transcript == null) require(rows.length() in 1..12_000)
             val reference = List(rows.length()) { index ->
                 val row = rows.getJSONArray(index)
                 require(row.length() == 4)
@@ -84,7 +90,8 @@ class ReferenceReplayTest {
             }
             runBlocking { withTimeout(duration + 150_000) { pipeline.run(pcm, 0L) { true } } }
             check(asr > 0 && labels > 0 && recognised.isNotEmpty())
-            val scores = ReferenceScore.score(reference, recognised)
+            val scores = if (transcript == null) ReferenceScore.score(reference, recognised)
+                else ReferenceScore.transcriptOnly(transcript, recognised)
             check(scores.keys == output.keys - setOf("ok", "duration_ms", "asr_ms", "diarization_ms"))
             output.putAll(scores)
             output["asr_ms"] = asr

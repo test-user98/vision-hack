@@ -13,13 +13,21 @@ internal object ReferenceScore {
 
     private data class WordSpan(val midpoint: Long, val row: Int, val count: Int, val overlap: Boolean)
 
-    fun score(reference: List<Turn>, recognised: List<Turn>): Map<String, Long> {
-        val ref = ordered(reference)
+    fun score(reference: List<Turn>, recognised: List<Turn>) = compare(ordered(reference), null, recognised)
+
+    fun transcriptOnly(text: String, recognised: List<Turn>): Map<String, Long> {
+        require(text.isNotBlank() && text.length <= 524_288)
+        return compare(emptyList(), text, recognised)
+    }
+
+    private fun compare(ref: List<Turn>, transcript: String?, recognised: List<Turn>): Map<String, Long> {
         val hyp = ordered(recognised)
         val vocabulary = mutableMapOf<String, Int>()
         val expected = mutableListOf<Int>()
         val predicted = mutableListOf<Int>()
         val spans = mutableListOf<WordSpan>()
+        // No fabricated timestamps or voice assignments for an untimed reference.
+        if (transcript != null) appendWords(transcript, expected, vocabulary)
         for (turn in ref) {
             val row = "ABCD".indexOf(turn.speaker?.singleOrNull() ?: ' ')
             require(row >= 0)
