@@ -6,17 +6,19 @@ Continue the Vision Hack build in the vision-hack checkout, branch main. Read th
 
 ## Running now
 
-19 Dec 2026, 14:16 IST. GitHub [CI 50464423870](https://github.com/test-user98/vision-hack/actions/runs/50464423870) passed at ef6ca4b. All six reference recordings were scored on the S25. See [evaluation](tools/evaluation.md) and the private .local/S25-results.md. Aggregate WER is 55.2% English and 33.8% Hinglish. Missing words dominate. The test suite identified a missing method in Espresso during all ten UI tests. The other 20 tests passed.
+19 December 2026, 14:29 IST. [GitHub CI 50467045729](https://github.com/test-user98/vision-hack/actions/runs/50467045729) passed for 6fe2362. The Mac built both APKs. The S25 verified all seven standard model files and passed 31/31 checks twice. The interrupted test pair was cleaned up before the second run. Minutes relaunched after all six scores and the known-answer check.
+
+Auto with Distant voices produced 44.6% pooled WER versus 53.3% previously. English improved from 55.2% to 45.7%. Hinglish remained at 33.8%. See [evaluation](tools/evaluation.md) and the private .local/S25-results.md. Keep model promotion under human control.
 
 ## Queued
 
-1. Deploy the new package with the test library update and run the 31 checks in isolation before audio. Compare the opt-in Distant voices profile to the measured baseline. Use a separate log and confirm the phone reports the intended profile.
-2. Verify a real three-person five-minute meeting with the microphone, 70–80% English and mid-sentence language switches. Check decisions, tasks, owners and changed deadlines against the original audio. Confirm that corrections survive a matching replay and that rejected claims stay suppressed.
-3. Check cold restart, lock screen and deletion unplugged in airplane mode. Perform the separate 30-minute endurance test later. See [acceptance criteria](rollout.md).
+1. Rebuild matching packages before using [minutes-benchmark](skills/minutes-benchmark/SKILL.md). New test code binds paced and unpaced scoring to the same profile and separates overlapping from solo speech. Score both profiles on the same build. Compare incorrect names, dates, amounts and owners on held-out examples.
+2. Verify a fresh three-person five-minute meeting with the microphone in airplane mode, including interruptions and a change of deadline. Check what appears on screen and play evidence before correcting it.
+3. Test cold restart, lock screen and deletion. Measure battery, heat and a full 30-minute microphone session. See [acceptance criteria](rollout.md).
 
 ## Evidence
 
-78 host tests and 101 JVM tests pass locally. The new Android tests compile against cached classes with a stub for one generated DAO method. A real Gradle build must regenerate Room. The pending update adds an optional clip review on Home, per-turn feedback, compact transcript lines and reversible formatting in Auto. The summary pass now checks for incomplete points and can retry once for uncovered topics. An installed build on the handset is still needed to verify the new UI test dependency and behaviour. The earlier paced run took 23.781 s after stop and gave stable word callback p95 of 1.049 s. It produced only one point for review. The controlled transcript succeeded. The 30-minute simulation covers PCM writing only.
+92 host tests and 102 JVM tests passed for the new tooling and retry timeout. Android instrumentation compiled against cached classes. Rebuild before using the new protocol. The earlier paced replay took 23.781 s after audio ended and gave a 1.049 s stable callback p95. It produced one point for review. No new profile timing or microphone results are implied. The endurance simulation tested PCM writing only.
 
 ## Blockers
 

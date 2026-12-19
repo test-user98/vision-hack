@@ -43,6 +43,12 @@ The default streaming encoder uses a 560 ms window. To compare the 160 ms encode
 - After Stop, the worker finishes speech, matches speaker intervals and generates notes in Indian English. Task and decision timestamps open their original transcript line and play surrounding audio. Speaker names are optional. Edit or reject suggestions, reopen a meeting, or regenerate from saved audio. Unassigned work is Open. Items needing review require confirmation.
 - Deleting a meeting removes audio and its related database rows, including corrections. Loss of microphone access or a process interruption may leave a gap. After a restart Minutes offers the last saved audio. No software can recover speech the microphone never captured.
 
+## Compare models
+
+For a repeatable comparison, follow [minutes-benchmark](skills/minutes-benchmark/SKILL.md). It pins the recordings and reference words, verifies installed weights, and measures omissions, wrong words, speaker coverage and speed. Full runs include a five-minute real-time replay. Compare human-labelled commitments separately.
+
+On six S25 test clips, **Distant voices · beta** reduced overall word error from 53.3% to 44.6%. Hinglish stayed at 33.8%. The sensitive profile missed fewer words and substituted more wrong ones. Use Auto for mixed speech. Check names, dates, numbers and commitments against the recording. See [measurement limits](tools/evaluation.md).
+
 ## Check the work
 
 | Command | Check |

@@ -146,3 +146,20 @@ Open a meeting, then its options menu and **Diagnostics**. The app keeps the lat
 After recording, a rule-based evidence check directs a short question to the reviewer. Tapping Play in the editor links to the cited recording. Confirm, edit, remove or defer. Local diagnostics distinguish confirmations from changes to owner, date or text. The private feedback rows hold the before and after values separately. Deleting a meeting removes its feedback and traces.
 
 On regeneration, only a unique match on the original claim and source contents, speakers, overlap and times can carry a correction. Turn IDs may change. Matching rejections suppress repeat claims. Changed or ambiguous matches need review. A rejected-only replacement cannot erase an existing set of notes. No cross-meeting retraining, remote telemetry or automatic model promotion is enabled.
+
+## Repeated S25 run and the new benchmark
+
+Use the [project benchmark](../skills/minutes-benchmark/SKILL.md) for new comparisons. It binds a stable reference ID to both PCM and annotation digests, fingerprints the scorer, verifies the installed model pack and writes numeric results under .local/benchmarks. A partial or failed run cannot serve as a verified baseline. The standalone comparator also accepts historical numeric-only logs for exploratory analysis. Check fixture identity separately for those older files.
+
+The initial 20/30 device result was superseded by 31/31 checks twice on 6fe2362. The second run used Distant voices with Auto on the same six matched inputs. The phone reported both profile flags. The earlier run predates those flags and used the standard settings. End-of-audio handling also changed. Both ran the same speech weights.
+
+| Sample | Words | Standard WER | Distant WER | Standard S/D/I | Distant S/D/I | Standard RTFx | Distant RTFx |
+|---|---:|---:|---:|---|---|---:|---:|
+| English | 2,899 | 55.2% | 45.7% | 220/1370/11 | 376/924/24 | 4.74× | 4.59× |
+| Hinglish | 281 | 33.8% | 33.8% | 84/10/1 | 85/7/3 | 3.99× | 3.18× |
+| All | 3,180 | 53.3% | 44.6% | 304/1380/12 | 461/931/27 | 4.67× | 4.44× |
+| Five-minute English subset | 727 | 46.6% | 35.1% | 47/292/0 | 86/162/7 | 5.01× | 4.72× |
+
+Five-minute speaker agreement across all word midpoints went from 342 to 423 out of 727. Unassigned positions fell from 303 to 201. Agreement among assigned positions changed from 80.7% to 80.4%. Neither measure includes transcription correctness. The second phone run did not include pacing or notes on the audio. Its separate known-answer transcript test passed with five valid citations, no superseded date or dropped idea and one validation failure.
+
+A separate Mac sensitivity experiment shared encoder results across penalties 0, 0.5, 0.75 and 1.0. Pooled WER came to 52.61%, 48.55%, 46.51% and 45.03%. Each setting emitted no words on 60 seconds of digital silence. For timed English reference words, the original decoder missed 723/1,047 during overlap and 620/1,852 otherwise. Penalty 1.0 missed 572/1,047 and 370/1,852 respectively. Overlap means a different reference speaker was active at the word midpoint. Alignment order can change which word counts as deleted. These measurements motivate a separate solo/overlap breakdown on Android. The new counters require rebuilding the test APK. Untimed references give no overlap rate.
