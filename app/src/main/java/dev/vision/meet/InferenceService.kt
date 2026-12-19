@@ -40,6 +40,7 @@ internal fun Context.recording(id: String): File {
 private const val EXECUTE = 1
 private const val SEAL = 2
 private const val UPDATE = 3
+private const val SUMMARISE = 4
 
 /** Profile selection is pinned per run. The coordinator only sees the three domain interfaces. */
 internal class Models(
@@ -89,7 +90,7 @@ class InferenceService : Service() {
     private val incoming by lazy {
         Messenger(Handler(Looper.getMainLooper()) { request ->
             when (request.what) {
-                EXECUTE -> execute(request)
+                EXECUTE, SUMMARISE -> execute(request)
                 SEAL -> sealed.set(true)
             }
             true
@@ -104,6 +105,8 @@ class InferenceService : Service() {
         val id = data.getString("id") ?: return
         val start = data.getLong("time")
         val profile = data.getString("profile") ?: "balanced"
+        val summaryOnly = request.what == SUMMARISE
+        val transcript = data.getByteArray("transcript")
         val seal = AtomicBoolean(data.getBoolean("sealed"))
         sealed = seal
         val previous = job
@@ -120,9 +123,15 @@ class InferenceService : Service() {
                 val models = Models.create(this@InferenceService, profile) {
                     send(Update(Update.Kind.TRACE, it))
                 }
-                val pipeline = Pipeline(models.speech, models.speakers, models.notes,
-                    SystemClock::elapsedRealtime, ::send)
-                pipeline.run(recording(id), start, seal::get)
+                if (summaryOnly) {
+                    SavedTranscript.summarise(models.notes, requireNotNull(transcript), start).forEach {
+                        send(Update(Update.Kind.FACT, fact = it))
+                    }
+                } else {
+                    val pipeline = Pipeline(models.speech, models.speakers, models.notes,
+                        SystemClock::elapsedRealtime, ::send)
+                    pipeline.run(recording(id), start, seal::get)
+                }
                 send(Update(Update.Kind.DONE))
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -147,7 +156,8 @@ class InferenceService : Service() {
 internal class InferenceClient(
     private val context: Context,
     private val meeting: Meeting,
-    private var sealed: Boolean
+    private var sealed: Boolean,
+    private val summaryInput: ByteArray? = null
 ) : ServiceConnection, Closeable {
     val updates = Channel<Update>(Channel.UNLIMITED)
     private var remote: Messenger? = null
@@ -179,13 +189,14 @@ internal class InferenceClient(
     override fun onServiceConnected(name: ComponentName, service: IBinder) {
         if (ended || !bound) return
         remote = Messenger(service)
-        val msg = Message.obtain(null, EXECUTE)
+        val msg = Message.obtain(null, if (summaryInput == null) EXECUTE else SUMMARISE)
         msg.replyTo = replies
         msg.data = Bundle().apply {
             putString("id", meeting.id)
             putLong("time", meeting.startedAt)
             putString("profile", meeting.profile)
             putBoolean("sealed", sealed)
+            if (summaryInput != null) putByteArray("transcript", summaryInput)
         }
         runCatching { remote!!.send(msg) }.onFailure { failed() }
     }

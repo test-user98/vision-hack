@@ -40,16 +40,27 @@ internal object Hinglish {
         pair("नो", "प्रॉब्लम प्राब्लम", "No problem")
         pair("आई आइ", "विल will", "I will")
         pair("I i", "विल", "I will")
-        pair("वी", "हैव", "we have")
+        pair("आई आइ", "हैव have", "I have")
+        pair("आई आइ", "नीड need", "I need")
+        pair("I i", "हैव", "I have")
+        pair("I i", "नीड", "I need")
+        pair("वी", "हैव have", "we have")
+        pair("वी", "विल will", "we will")
+        pair("वी", "नीड need", "we need")
+        pair("We we", "विल", "we will")
+        pair("We we", "हैव", "we have")
+        pair("We we", "नीड", "we need")
         pair("कैन", "वी", "can we")
         pair("दिस", "इज इज़", "this is")
         pair("लेट", "मी", "let me")
         pair("आई", "थिंक", "I think")
-        pair("वी", "विल", "we will")
-        pair("वी", "नीड", "we need")
         pair("आई", "एम", "I am")
         pair("इट", "इज़ इज", "it is")
         pair("यू", "नो", "you know")
+        pair("ऐज ऐज़ एज एज़", "वेल", "as well")
+        pair("मेक", "इट", "make it")
+        pair("मेक", "दैट", "make that")
+        pair("फॉर फ़ॉर", "एन", "for an")
     }
 
     // Use whole tokens only. Do not guess names, amounts, numbers or ambiguous Hindi homophones.
@@ -102,6 +113,10 @@ internal object Hinglish {
         add("message", "मैसेज मेसेज मैसेज़")
         add("send", "सेंड सेन्ड सैन्ड")
         add("submit", "सबमिट")
+        add("post", "पोस्ट")
+        add("upload", "अपलोड")
+        add("publish", "पब्लिश")
+        add("interview", "इंटरव्यू इन्टरव्यू")
         add("prepare", "प्रिपेयर प्रीपेयर")
         add("verify", "वेरिफाई वेरिफ़ाई")
         add("attendees", "अटेंडीज अटेंडीज़")
@@ -113,6 +128,7 @@ internal object Hinglish {
         add("files", "फाइल्स फ़ाइल्स")
         add("link", "लिंक")
         add("report", "रिपोर्ट")
+        add("reports", "रिपोर्ट्स")
         add("document", "डॉक्यूमेंट डॉक्युमेंट")
         add("proposal", "प्रपोजल प्रपोज़ल प्रोपोजल प्रोपोज़ल")
         add("presentation", "प्रेजेंटेशन प्रेज़ेंटेशन")
@@ -152,6 +168,7 @@ internal object Hinglish {
         add("phone", "फोन फ़ोन")
         add("audio", "ऑडियो")
         add("video", "वीडियो विडियो")
+        add("videos", "वीडियोज वीडियोज़ वीडियोस विडियोज विडियोज़ विडियोस")
         add("recording", "रिकॉर्डिंग रेकॉर्डिंग")
         add("transcript", "ट्रांसक्रिप्ट")
         add("transcription", "ट्रांसक्रिप्शन")
@@ -180,17 +197,25 @@ internal object Hinglish {
     // Short sounds are ambiguous in isolation. Require local English context on
     // both sides, without crossing punctuation or a turn boundary.
     private val beforeArticle = setOf("send", "share", "check", "email", "review", "submit",
-        "update", "confirm", "prepare", "verify", "complete", "fix", "start", "discuss", "schedule")
+        "update", "confirm", "prepare", "verify", "complete", "fix", "start", "discuss", "schedule",
+        "post", "upload", "publish")
     private val days = setOf("monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
         "sunday", "today", "tomorrow")
     private fun inContext(value: String, text: String, pieces: List<MatchResult>, i: Int): String? {
-        if (value !in connectors || i == 0 || i == pieces.lastIndex) return null
+        if (value !in connectors || i == pieces.lastIndex) return null
         fun contiguous(at: Int) = text.substring(pieces[at].range.last + 1, pieces[at + 1].range.first)
             .all { it == ' ' || it == '\t' }
-        if (!contiguous(i - 1) || !contiguous(i)) return null
+        if (!contiguous(i)) return null
+        if (value == "बाय" && canonicalClock.matchesAt(text, pieces[i + 1].range.first)) return "by"
+        if (i == 0 || !contiguous(i - 1)) return null
         fun english(at: Int): String {
             val raw = normal(pieces[at].value)
-            return if (raw == "विल") "will" else (words[raw] ?: raw).lowercase()
+            return when (raw) {
+                "विल" -> "will"
+                "नीड" -> "need"
+                "हैव" -> "have"
+                else -> (words[raw] ?: raw).lowercase()
+            }
         }
         val left = english(i - 1)
         val right = english(i + 1)
@@ -198,14 +223,22 @@ internal object Hinglish {
         return when (value) {
             "द" -> "the".takeIf { left in beforeArticle }
             "बाय" -> "by".takeIf { right in days }
+            // A noun here could mean a quantity. Only restore the infinitive before a known verb.
+            "टू", "टु" -> "to".takeIf { (left == "need" || left == "have") && right in beforeArticle }
             "नॉट", "नाट" -> "not".takeIf { left == "will" }
             "इफ", "इफ़" -> "if"
             else -> null
         }
     }
-    private val connectors = setOf("द", "बाय", "नॉट", "नाट", "इफ", "इफ़")
+    private val connectors = setOf("द", "बाय", "टू", "टु", "नॉट", "नाट", "इफ", "इफ़")
 
-    fun display(text: String): String {
+    private val canonicalClock = Regex("""(?:1[0-2]|[1-9])(?::[0-5]\d)? [AP]M\b""")
+
+    fun formatClock(text: String): String = SpokenClock.render(text)
+
+    fun display(text: String): String = renderWords(formatClock(text))
+
+    private fun renderWords(text: String): String {
         if (text.none { it in '\u0900'..'\u097f' }) return text
         val pieces = token.findAll(text).toList()
         val out = StringBuilder(text.length)
@@ -235,13 +268,107 @@ internal object Hinglish {
     // Make a temporary reading for an English commitment written in Hindi letters.
     // Never translate Hindi content, strip conditions, or change the evidence interval.
     private val commitment = Regex(
-        """^(?:(?:ठीक है|हाँ|हां|okay)[,।.! ]+)?I will [A-Za-z][A-Za-z ,.?!'’।]*$""", RegexOption.IGNORE_CASE)
+        """(?:(?:ठीक है|हाँ|हां|okay)[,।.! ]+)?(?:(?:today|tomorrow) )?""" +
+            """(?:(?:i|we) (?:will|need to|have to)|(?:please )?(?:post|upload|publish|send|share|submit)) """ +
+            """(?:[A-Za-z0-9 ,.?!:’'।]|टू|टु)+""", RegexOption.IGNORE_CASE)
+    private val correction = Regex(
+        """(?:(?:actually|no|instead|correction|नहीं|नही)[, ]+)?(?:(?:make (?:it|that)|change (?:it|that) to|submit(?: it)? by) )?""" +
+            """(?:by )?${canonicalClock.pattern}[.!।]*""", RegexOption.IGNORE_CASE)
     fun forNotes(turn: Turn): Turn {
-        if (turn.text.none { it in '\u0900'..'\u097f' }) return turn
+        if (turn.text.length > 600) return turn
         val text = display(turn.text)
-        return if (text != turn.text && commitment.matches(text.trim())) turn.copy(text = text) else turn
+        if (text == turn.text) return turn
+        val line = text.trim()
+        return if (commitment.matches(line) || correction.matches(line)) turn.copy(text = text) else turn
     }
 
     fun reading(turn: Turn, hint: SpeechHint, feedback: TranscriptFeedback?): String =
         feedback?.correction ?: if (hint == SpeechHint.MIXED) display(turn.text) else turn.text
+}
+
+/** Format a clock only when this caption actually supplies an hour and AM or PM. */
+private object SpokenClock {
+    private val numbers = buildMap {
+        fun add(n: Int, spellings: String) {
+            for (s in spellings.split(' ')) put(s, n)
+        }
+        add(1, "one वन एक")
+        add(2, "two टू टु दो")
+        add(3, "three थ्री तीन")
+        add(4, "four फोर फ़ोर चार")
+        add(5, "five फाइव फ़ाइव पाँच पांच")
+        add(6, "six सिक्स छह छः छे")
+        add(7, "seven सेवन सात")
+        add(8, "eight एट आठ")
+        add(9, "nine नाइन नौ")
+        add(10, "ten टेन दस")
+        add(11, "eleven इलेवन ग्यारह")
+        add(12, "twelve ट्वेल्व बारह")
+        add(13, "thirteen थर्टीन तेरह")
+        add(14, "fourteen फोर्टीन चौदह")
+        add(15, "fifteen फिफ्टीन फ़िफ़्टीन पंद्रह पन्द्रह")
+        add(16, "sixteen सिक्सटीन सोलह")
+        add(17, "seventeen सेवेंटीन सत्रह")
+        add(18, "eighteen एटीन अठारह")
+        add(19, "nineteen नाइनटीन उन्नीस")
+        add(20, "twenty ट्वेंटी बीस")
+        add(25, "पच्चीस")
+        add(30, "thirty थर्टी तीस")
+        add(35, "पैंतीस")
+        add(40, "forty फोर्टी चालीस")
+        add(45, "पैंतालीस")
+        add(50, "fifty फिफ्टी पचास")
+        add(55, "पचपन")
+    }
+    private fun spellings(range: IntRange) = numbers.filterValues { it in range }.keys.joinToString("|")
+
+    private const val DIGIT = "[0-9०-९]"
+    private const val TOKEN = """\p{L}\p{M}\p{N}_"""
+    private const val MARKER = """([ap]|ए|पी)\.?[ \t]*(?:m|एम)(?![$TOKEN])"""
+    private val markerPattern = Regex(MARKER, RegexOption.IGNORE_CASE)
+    private val clock = Regex(
+        """(?<![$TOKEN.:/+-])($DIGIT{1,2}|${spellings(1..12)})""" +
+            """(?::($DIGIT{2})|[ \t]+(${spellings(10..59)})(?:[ \t-]+(${spellings(1..9)}))?)?""" +
+            """[ \t]*$MARKER""", RegexOption.IGNORE_CASE)
+    // Do not consume the tail of a larger number, malformed clock or unhandled relative time.
+    private val prefix = Regex("""([$TOKEN]+)[ \t]+$""")
+    private val emphasis = Regex("""\bi[ \t]+for[ \t]+$""", RegexOption.IGNORE_CASE)
+    private val possiblePrepositions = setOf("टू", "टु", "एट", "फोर", "फ़ोर")
+    private val unsupported = setOf("zero", "oh", "half", "quarter", "past", "hundred", "thousand",
+        "सवा", "पौने", "साढ़े", "साढे", "शून्य", "सौ", "बजकर")
+
+    fun render(text: String): String {
+        if (!markerPattern.containsMatchIn(text)) return text
+        return clock.replace(text) { match ->
+            val start = match.range.first
+            val context = text.substring(maxOf(0, start - 32), start)
+            val prior = prefix.find(context)?.groupValues?.get(1)?.lowercase()
+            if (prior != null && (prior in numbers || prior in unsupported || prior.last().isDigit()))
+                return@replace match.value
+            val (h, numeric, spoken, unit, marker) = match.destructured
+            val hour = h.toIntOrNull() ?: numbers[h.lowercase()] ?: return@replace match.value
+            if (hour !in 1..12) return@replace match.value
+            if (match.value.equals("one am", true) && emphasis.containsMatchIn(context)) return@replace match.value
+            // एट टेन and टू टेन could also mean "at ten" and "to ten".
+            if (h in possiblePrepositions && numbers[spoken.lowercase()] in 10..12 &&
+                prior != "by" && prior != "बाय" && prior != "at") return@replace match.value
+            val markerStart = match.groups[5]!!.range.first
+            if (!text[markerStart - 1].isDigit() && !text[markerStart - 1].isWhitespace()) return@replace match.value
+            val minute = when {
+                numeric.isNotEmpty() -> numeric.toInt()
+                spoken.isNotEmpty() -> {
+                    val base = numbers[spoken.lowercase()] ?: return@replace match.value
+                    if (unit.isEmpty()) base else {
+                        if (base < 20 || base % 10 != 0) return@replace match.value
+                        base + (numbers[unit.lowercase()] ?: return@replace match.value)
+                    }
+                }
+                else -> null
+            }
+            if (minute != null && minute !in 0..59) return@replace match.value
+            val suffix = if (marker.equals("p", true) || marker == "पी") "PM" else "AM"
+            val minutes = minute?.let { ":" + it.toString().padStart(2, '0') }.orEmpty()
+            "$hour$minutes $suffix"
+        }
+    }
 }

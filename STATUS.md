@@ -6,7 +6,9 @@ Continue the Vision Hack build in the vision-hack checkout, branch main. Read th
 
 ## Running now
 
-19 December 2026, 16:40 IST. The S25 installed 40e85ec. All seven model files verified, 50 device checks, 186 Gradle JVM tests and 114 host tests passed, and [CI](https://github.com/test-user98/vision-hack/actions/runs/50479030062) succeeded. Two fixed transcripts produced two tasks apiece. The incomplete submission needed review. The README links to an illustrative HTML walkthrough and a six-page PDF. Both opened in the browser. The public PDF matched the original. GitLab write authentication needs verification.
+19 December 2026, 17:00 IST. The first revision after 2aec4b2 is installed on the S25. Seven models verified. 56/56 UI, storage, scoring and timing checks passed, along with 216 Kotlin tests and 115 host tests. **Summary quality failed.** Both video controls recovered the task, time, open owner and decision, but neither produced a verified discussion point. The transcript-only request also returned zero points. The two obligation controls returned two tasks apiece and recaps from outcomes. These are fixed transcripts. Live task recall remains unresolved.
+
+The previously submitted GitLab main af211051 and GitHub 2aec4b2 have identical trees. The public HTML, PDF and six-slide PowerPoint open. Only the synthetic demonstration is public.
 
 ## Previous device results
 
@@ -44,7 +46,7 @@ Thumbs up completes a review. Thumbs down reveals **Edit transcript**. The last 
 
 ## Blockers
 
-The shell denies the ADB socket, external network downloads and writes to the original Git metadata. The connected GitHub integration has read-only access. The Mac terminal completed the installation. Check the destination URL before any publication. An account home page does not identify a GitLab project. Cloud access stays outside the app.
+The shell denies the ADB socket, external network downloads and writes to the original Git metadata. The connected GitHub integration has read-only access. The Mac terminal completed the installation. Check the destination URL before any publication. The event GitLab project is verified. Later publications need a separate verification against each new commit. Cloud access stays outside the app.
 
 ## Standing rules
 

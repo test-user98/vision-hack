@@ -5,34 +5,69 @@ import dev.vision.meet.Turn
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 
-/** Per meeting. Decide whether one more small decode is worthwhile, without making any claims. */
+/** Check against the complete meeting, including withdrawals outside the model's current window. */
 internal class SummaryCoverage(turns: List<Turn>) {
-    private val ordered = turns.filter { it.text.isNotBlank() }.sortedBy { it.startMs }
+    companion object {
+        const val BUDGET = 2_200
+        fun weight(section: String) = 14 + section.length / 3 + section.count { it.code > 127 }
+    }
+
+    private val timeline = turns.sortedBy { it.startMs }
+    private val offsets = timeline.indices.associateBy { timeline[it].id }
+    private val ordered = timeline.filter { it.text.isNotBlank() }
     private val positions = ordered.indices.associateBy { ordered[it].id }
     private val withdrawals = ordered.indices.filter { Grounding.withdrawn(ordered[it].text) }
     private val points = mutableListOf<Fact>()
-    private var largest = emptyList<Turn>()
-    private var largestSize = 0
-    private var gap: List<Turn>? = null
-    private var gapSize = 0
+    private val windows = mutableListOf<List<Turn>>()
+    private var hasGap = false
 
     private val token = Regex("[a-z]+|[0-9]+")
     private val filler = TopicEvidence.hanging + setOf("team", "discussion", "discussed", "covered", "meeting", "we")
+    private val revision = Regex("""^\s*(?:actually|correction|instead|no|sorry|i meant|make (?:it|that)|नहीं|नही|nahin?)\b""",
+        RegexOption.IGNORE_CASE)
+    private val corrections = ordered.indices.filter { revision.containsMatchIn(ordered[it].text) }
+    private val rise = Regex("""\b(?:rose|rise[sn]?|rising|grew|went up|higher|increas(?:e[sd]?|ing)|rais(?:e[sd]?|ing))\b""")
+    private val fall = Regex("""\b(?:fell|falls?|falling|dropped|went down|lower|decreas(?:e[sd]?|ing)|reduc(?:e[sd]?|ing))\b""")
+    private val amount = Regex("""\d+(?:[.,]\d+)*%?""")
 
     private fun terms(text: String) =
         token.findAll(text.lowercase()).map { it.value }.filterNot { it in filler }.toSet()
+
+    // A real quotation can still be obsolete. Do not repeat a superseded claim or invent
+    // its replacement. The corrected row needs independent evidence before it can be cited.
+    private fun corrected(text: String, reply: String, adjacent: Boolean): Boolean {
+        val claim = text.lowercase()
+        val later = reply.lowercase()
+        val opposite = (rise.containsMatchIn(claim) && fall.containsMatchIn(later)) ||
+            (fall.containsMatchIn(claim) && rise.containsMatchIn(later))
+        val before = amount.findAll(claim).map { it.value }.toList()
+        val after = amount.findAll(later).map { it.value }.toList()
+        if (!opposite && (before.isEmpty() || after.isEmpty() || before == after)) return false
+        val shared = terms(claim).intersect(terms(later)).filter { it.first().isLetter() }
+        return shared.size >= 2 || (adjacent && revision.containsMatchIn(later) &&
+            (shared.isNotEmpty() || terms(later).any { it == "it" || it == "that" }))
+    }
 
     // Unlike editable actions, points have no "replaces" handle in later prompts. Check the
     // complete timeline on both passes, even when the boundary splits a correction from its source.
     fun supported(point: Fact, source: List<Turn>): Boolean {
         if (source.isEmpty() || source.any { it.id !in positions }) return false
         val start = positions.getValue(source.first().id)
+        // Adjacent prompt rows can be separated by an audio-only overlap or a skipped passage.
+        val offset = offsets.getValue(source.first().id)
+        if (source.indices.any { offsets[source[it].id] != offset + it }) return false
+        val end = start + source.lastIndex
         if (withdrawals.any { i ->
-                i >= start && Grounding.withdrawsClaim(ordered[i].text, point.text, immediate = i == start + 1)
+                i >= start && Grounding.withdrawsClaim(ordered[i].text, point.text, immediate = i == end + 1)
             }) return false
-        val replies = source.mapNotNull { ordered.getOrNull(positions.getValue(it.id) + 1) }
+        val replies = listOfNotNull(ordered.getOrNull(end + 1))
+        if (replies.any { corrected(point.text, it.text, adjacent = true) } ||
+            corrections.any { i -> i > end + 1 && corrected(point.text, ordered[i].text, adjacent = false) })
+            return false
         return Grounding.consistentPoint(point.text, source, replies)
     }
+
+    private fun third(point: Fact) = positions.getValue(point.evidence.first()) * 3 / ordered.size
 
     fun accept(point: Fact, facts: MutableList<Fact>): Boolean {
         val words = terms(point.text)
@@ -41,11 +76,14 @@ internal class SummaryCoverage(turns: List<Turn>) {
             prior == words || (prior.intersect(words).size * 5 >= maxOf(prior.size, words.size) * 4 &&
                 prior.filter { it.first().isDigit() }.toSet() == words.filter { it.first().isDigit() }.toSet())
         }
-        // Keep the three-point budget. Never let an early tentative item hide stronger evidence,
-        // and never relabel a tentative item as verified. The replacement has its own citations.
-        val replace = duplicate ?: if (points.size >= 3) points.lastOrNull { it.review } ?: return false else null
-        if (replace != null) {
-            if (point.review || !replace.review) return false
+        // Prefer confirmed evidence. Three early topics must not crowd out the middle and end.
+        if (duplicate != null || points.size >= 3) {
+            if (point.review || duplicate?.review == false) return false
+            val replace = duplicate ?: points.lastOrNull { it.review } ?: run {
+                val counts = points.groupingBy(::third).eachCount()
+                if (third(point) in counts) return false
+                points.last { counts.getValue(third(it)) > 1 }
+            }
             points.remove(replace)
             facts.remove(replace)
         }
@@ -55,30 +93,35 @@ internal class SummaryCoverage(turns: List<Turn>) {
 
     fun consider(batch: List<Turn>, facts: List<Fact>, fragment: Boolean) {
         if (points.size >= 3) return
-        val clear = batch.filterNot { it.overlap }
-        val length = clear.sumOf { it.text.length }
-        if (length < 25) return
-        if (length > largestSize) {
-            largest = batch
-            largestSize = length
-        }
+        windows += batch
         // Don't charge another decode for a short agenda already covered by its tasks and decisions.
         // Keep the whole window so later retractions are visible and citations never shift.
         val cited = facts.flatMapTo(mutableSetOf()) { it.evidence }
-        val missing = clear.filter { it.id !in cited && it.text.length >= 20 && !Grounding.withdrawn(it.text) }
+        val missing = batch.filter { it.id !in cited && it.text.length >= 20 && !Grounding.withdrawn(it.text) }
         val size = missing.sumOf { it.text.length }
-        if (!fragment && (size < 120 || (missing.size < 2 && size < 300))) return
-        val score = if (fragment) maxOf(25, size) else size
-        if (score > gapSize) {
-            gap = batch
-            gapSize = score
-        }
+        if (fragment || size >= 300 || (size >= 120 && missing.size >= 2)) hasGap = true
     }
 
-    fun retryBatch(): List<Turn>? = when {
-        points.size >= 3 -> null
-        points.isEmpty() -> largest.takeIf { it.isNotEmpty() }
-        else -> gap
+    fun retryBatch(): List<Turn>? {
+        if (points.size >= 3 || windows.isEmpty() || (points.isNotEmpty() && !hasGap)) return null
+        if (windows.size == 1) return windows.single()
+        // Every row has already had a first pass. Keep stop latency bounded to one extra call.
+        // Allocate it across windows instead of retrying only the longest part of a long meeting.
+        val cited = points.flatMapTo(mutableSetOf()) { it.evidence }
+        val choices = windows.map { batch ->
+            batch.sortedBy { it.id in cited || it.overlap || it.text.length < 15 }
+        }
+        var remaining = BUDGET
+        val selected = mutableListOf<Turn>()
+        for (i in 0 until choices.maxOf { it.size }) for (batch in choices) {
+            val turn = batch.getOrNull(i) ?: continue
+            val cost = weight(turn.text)
+            if (cost <= remaining) {
+                selected += turn
+                remaining -= cost
+            }
+        }
+        return selected.sortedBy { it.startMs }
     }
 
     fun instructions() = buildString {

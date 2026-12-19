@@ -151,6 +151,8 @@ internal object Grounding {
         following: Turn?,
     ): Fact? {
         if (type == FactType.POINT && !topicEvidence(text, source)) return null
+        if (type == FactType.ACTION && old == null &&
+            SpokenObligations.unsupportedOrder(text, source.first().text)) return null
         val latest = source.last().text
         if (type == FactType.DECISION && source.any { deniedAgreement.containsMatchIn(it.text) }) return null
         if (source.any { negativeDecision.containsMatchIn(it.text) } && !negativeClaim.containsMatchIn(text)) return null

@@ -1,9 +1,12 @@
 package dev.vision.meet
 
+import dev.vision.meet.notes.SpokenObligations
+
 /** An on-device evidence check, not a probability. Only fixed codes belong in diagnostics. */
 internal object ReviewPolicy {
     enum class Check(val prompt: String) {
         OVERLAP("Voices overlap. What was agreed?"),
+        QUANTITY("How many did the speaker mean?"),
         OWNER("Who took this on, if anyone, and by when?"),
         DATE("Is this the final due date?"),
         DECISION("Was this agreed or just suggested?"),
@@ -21,6 +24,8 @@ internal object ReviewPolicy {
             FactType.POINT -> Check.SUMMARY
             FactType.DECISION -> Check.DECISION
             FactType.ACTION -> when {
+                SpokenObligations.startsOrder(fact.text) &&
+                    SpokenObligations.uncertainQuantity(evidence.joinToString(" ") { it.text }) -> Check.QUANTITY
                 fact.text.trim().none { it.isWhitespace() } -> Check.DETAIL
                 fact.owner.isNullOrBlank() -> Check.OWNER
                 !fact.due.isNullOrBlank() -> Check.DATE

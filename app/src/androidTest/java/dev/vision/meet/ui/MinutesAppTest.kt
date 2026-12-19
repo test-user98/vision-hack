@@ -652,10 +652,75 @@ class MinutesAppTest {
         compose.onNodeWithContentDescription("Play source at 00:14").assertHasClickAction()
         compose.runOnIdle { assertEquals(-1L, actions.played) }
     }
+
+    @Test fun savedTextSummaryKeepsTasksVisibleAndNeverStartsRecordingOrRecognition() {
+        val saved = detail.copy(facts = listOf(task.copy(review = false)))
+        val screen = mutableStateOf(state.copy(current = saved))
+        compose.setContent { MinutesApp(screen.value, actions) }
+        val list = compose.onNode(hasScrollToIndexAction())
+        val button = compose.onNodeWithText("Summarise transcript")
+        compose.onNodeWithText(requireNotNull(saved.outcomeSummary())).assertExists()
+        button.assertIsDisplayed().assertHeightIsAtLeast(48.dp).assertIsEnabled().performClick()
+        compose.runOnIdle {
+            assertEquals(1, actions.summaries)
+            assertEquals(0, actions.starts)
+            assertEquals(0, actions.retries)
+            assertEquals(-1L, actions.played)
+            screen.value = screen.value.copy(busy = true, summarising = true)
+        }
+        val progress = compose.onNodeWithText("Writing an English summary from saved text…")
+        progress.assertIsDisplayed()
+        button.assertIsNotEnabled()
+        compose.onNodeWithText("To-dos · 1").performClick()
+        compose.onNodeWithText(task.text).assertIsDisplayed()
+        progress.assertIsDisplayed()
+        val point = Fact(6, FactType.POINT, "The file is due Friday.", listOf(turn.id))
+        compose.runOnIdle { screen.value = state.copy(current = saved.copy(facts = listOf(point) + saved.facts)) }
+        list.performScrollToIndex(0)
+        compose.onNodeWithText(point.text).assertIsDisplayed()
+        progress.assertDoesNotExist()
+        button.assertDoesNotExist()
+        compose.onNodeWithText("To-dos · 1").performClick()
+        compose.onNodeWithText(task.text).assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(1, actions.summaries)
+            assertEquals(0, actions.retries)
+            assertNull(actions.corrected)
+        }
+    }
+
+    @Test fun partialHighlightsAllowSummaryButInvalidOrDisputedTextDoesNot() {
+        val partial = detail.copy(meeting = meeting.copy(stage = Stage.PARTIAL), facts = emptyList())
+        val screen = mutableStateOf(state.copy(current = partial, busy = true))
+        compose.setContent { MinutesApp(screen.value, actions) }
+        val list = compose.onNode(hasScrollToIndexAction())
+        val button = compose.onNodeWithText("Summarise transcript")
+        list.performScrollToNode(hasText("Summarise transcript"))
+        button.assertIsNotEnabled()
+        compose.onNodeWithText("Highlights to check").assertExists()
+        compose.runOnIdle { screen.value = screen.value.copy(busy = false) }
+        button.assertIsEnabled().performClick()
+        compose.runOnIdle {
+            assertEquals(1, actions.summaries)
+            assertEquals(0, actions.retries)
+            assertEquals(0, actions.starts)
+        }
+        for (ineligible in listOf(
+            partial.copy(turns = emptyList()),
+            partial.copy(turns = listOf(turn.copy(overlap = true, text = "", speaker = null))),
+            partial.copy(feedback = mapOf(turn.id to TranscriptFeedback(TranscriptVote.DOWN))),
+            partial.copy(meeting = meeting.copy(stage = Stage.INTERRUPTED)),
+        )) {
+            compose.runOnIdle { screen.value = state.copy(current = ineligible) }
+            list.performScrollToNode(hasText("Summary"))
+            button.assertDoesNotExist()
+        }
+    }
 }
 
 private class UiActions : Actions {
     var starts = 0
+    var summaries = 0
     var retries = 0
     var retrySpeakers: Int? = null
     var selectedProfile = ""
@@ -671,6 +736,7 @@ private class UiActions : Actions {
 
     var title: String? = null
     override fun record(title: String?) { this.title = title; starts++ }
+    override fun summariseTranscript() { summaries++ }
     override fun retry(speakerCount: Int?) { retries++; retrySpeakers = speakerCount }
     override fun profile(value: String) { selectedProfile = value }
     override fun hint(value: SpeechHint) { chosenHint = value }

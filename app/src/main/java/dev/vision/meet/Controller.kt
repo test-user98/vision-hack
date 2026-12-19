@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** One owner of navigation and editing state across recreation of the activity. */
 internal class Controller(private val context: Context, internal val store: MeetingStore) : Actions {
@@ -238,6 +239,40 @@ internal class Controller(private val context: Context, internal val store: Meet
         // The complete previous detail remains available to the rollback path below.
         change { it.copy(current = Detail(selected, emptyList(), emptyList())) }
         MeetingRun(context, this).process(selected, previous = current)
+    }
+
+    override fun summariseTranscript() = command {
+        val detail = screen.current ?: return@command
+        if (detail.meeting.stage !in setOf(Stage.READY, Stage.PARTIAL) ||
+            detail.facts.any { it.type == FactType.POINT }) return@command
+        stopPlayback()
+        change { it.copy(summarising = true) }
+        try {
+            val input = withContext(Dispatchers.Default) { SavedTranscript.encode(detail.summaryTurns()) }
+            if (input == null) {
+                notice("This transcript is too large or has no clear lines to summarise. Your notes are unchanged.")
+                return@command
+            }
+            val client = InferenceClient(context, detail.meeting, sealed = true, summaryInput = input)
+            val points = try {
+                client.connect()
+                withTimeoutOrNull(90_000L) { SavedTranscript.collect(client.updates) }
+            } finally {
+                client.close()
+            }
+            val id = detail.meeting.id
+            if (points == null) {
+                notice("Summary interrupted. Your transcript and tasks are unchanged.")
+                store.trace(id, "SUMMARY_INTERRUPTED")
+            } else if (points.isEmpty() || !store.appendSummary(detail, points)) {
+                notice("No new summary could be verified. Your transcript and tasks are unchanged.")
+                store.trace(id, "SUMMARY_UNVERIFIED")
+            } else {
+                show(id)
+            }
+        } finally {
+            change { it.copy(summarising = false) }
+        }
     }
 
     override fun playAll() = play(0L)

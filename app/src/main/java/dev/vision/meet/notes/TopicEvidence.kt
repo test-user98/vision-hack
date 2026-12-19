@@ -24,12 +24,23 @@ internal object TopicEvidence {
     // dates and numbers. Polarity, conditional speech and assignments are checked separately.
     private val framing = setOf(
         "the", "a", "an", "for", "on", "in", "of", "to", "by", "from", "about", "with",
-        "we", "our", "they", "their", "its", "it", "is", "are", "was", "were", "be", "been",
+        "is", "are", "was", "were", "be", "been",
         "has", "had", "have", "did", "do", "not", "no", "never", "this", "that",
-        "team", "meeting", "discussion", "discussed", "covered", "regarding", "topic",
+        "meeting", "discussion", "discussed", "covered", "regarding", "topic",
     )
     private val weak = setOf("cost", "price", "project", "item", "issue", "matter", "thing", "detail",
-        "update", "plan", "idea", "and", "or", "discuss", "review")
+        "update", "plan", "idea", "and", "or", "discuss", "review", "team",
+        "we", "our", "they", "their", "its", "it", "i", "he", "she", "you")
+    private val topicLead = Regex(
+        """^(?:(?:the )?(?:meeting|discussion|team|group|participants)|we) (?:focused on|centred on|talked about|looked at|discussed|covered) +""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val solo = Regex("[A-Z]|[1-9][0-9]*")
+    // Removing one of these qualifiers can turn a setback or delay into a positive outcome.
+    private val qualification = Regex(
+        """\b(?:fail(?:ed|s|ing)? to|unable to|yet to|refused to|declined to|did not manage to|""" +
+            """postpon(?:e[ds]?|ing)|delay(?:ed|s|ing)?|defer(?:red|s|ring)?|hold off|put off|on hold)\b""",
+        RegexOption.IGNORE_CASE)
 
     private fun terms(line: String) = token.findAll(line.lowercase()).map { it.value }
         .filterNot { it in framing }
@@ -47,18 +58,45 @@ internal object TopicEvidence {
 
     fun matches(text: String, source: List<Turn>, samePolarity: (String) -> Boolean): Boolean {
         if (!complete(text)) return false
-        val claim = terms(text)
+        val claim = terms(text.replaceFirst(topicLead, ""))
         if (claim.distinct().size < 2 || claim.none { it !in weak && it.any(Char::isLetter) }) return false
         // A short passive can put the object before the verb. Keep the remaining predicate intact.
         val active = if (claim.size >= 3 && claim[1].endsWith("ed"))
             listOf(claim[1], claim[0]) + claim.drop(2) else null
         val amounts = quantity.findAll(text.lowercase()).map { it.value }.toList()
+        if (source.size > 1) {
+            // One unfinished sentence can span several recognition turns. Require one contiguous
+            // phrase crossing every cited boundary, never a union of matching words or figures.
+            val speaker = source.first().speaker
+            if (source.size > 3 || !solo.matches(speaker.orEmpty()) || amounts.isNotEmpty() ||
+                source.any { it.speaker != speaker || it.overlap || it.text.isBlank() } ||
+                source.zipWithNext().any { (a, b) -> b.startMs - a.endMs !in 0L..1_200L }) return false
+            val pieces = source.mapIndexed { i, turn ->
+                val parts = clause.split(Hinglish.display(turn.text.trim()))
+                when (i) {
+                    0 -> parts.last()
+                    source.lastIndex -> parts.first()
+                    else -> parts.singleOrNull() ?: return false
+                }
+            }
+            val passage = pieces.joinToString(" ")
+            if (pieces.any { it.isBlank() } || !samePolarity(passage) ||
+                qualification.containsMatchIn(passage) != qualification.containsMatchIn(text)) return false
+            val tokens = pieces.map(::terms)
+            if (tokens.any { it.isEmpty() }) return false
+            val heard = tokens.flatten()
+            val last = heard.size - tokens.last().size
+            return tokens.first().indices.any { start ->
+                val end = start + claim.size
+                end > last && end <= heard.size && heard.subList(start, end) == claim
+            }
+        }
         var supported = false
         for (turn in source) {
             for (passage in clause.splitToSequence(Hinglish.display(turn.text))) {
                 val heard = terms(passage)
                 if (!contains(heard, claim) && (active == null || !contains(heard, active))) continue
-                if (!samePolarity(passage)) return false
+                if (!samePolarity(passage) || qualification.containsMatchIn(passage) != qualification.containsMatchIn(text)) return false
                 if (amounts.isNotEmpty() &&
                     quantity.findAll(passage.lowercase()).map { it.value }.toList() != amounts) continue
                 supported = true

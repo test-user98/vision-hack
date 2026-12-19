@@ -109,6 +109,8 @@ interface SpeakerEngine {
 interface NotesEngine {
     fun available(): Boolean
     suspend fun generate(turns: List<Turn>, startedAt: Long): List<Fact>
+    suspend fun summarise(turns: List<Turn>, startedAt: Long): List<Fact> =
+        generateWithContext(turns, startedAt).filter { it.type == FactType.POINT }
     // Adapters joining caption fragments need to know when an unheard voice intervened.
     suspend fun generateWithContext(turns: List<Turn>, startedAt: Long): List<Fact> =
         generate(turns.filterNot { it.audioOnlyOverlap }, startedAt)
@@ -119,6 +121,7 @@ interface MeetingStore {
     suspend fun recent(): List<Meeting>
     suspend fun get(id: String): Detail?
     suspend fun recoverActions(id: String)
+    suspend fun appendSummary(snapshot: Detail, points: List<Fact>): Boolean
     suspend fun append(id: String, turn: Turn)
     suspend fun result(id: String, turns: List<Turn>, facts: List<Fact>, finalState: Meeting? = null)
     suspend fun rateTurn(id: String, turn: Turn, feedback: TranscriptFeedback)
@@ -140,7 +143,7 @@ data class Screen(
     val playingTurn: Long? = null, val diagnostics: List<String> = emptyList(), val busy: Boolean = false,
     val suggestion: ReviewSuggestion? = null, val reviewTurnId: Long? = null,
     val fastInstalled: Boolean = false, val speechHint: SpeechHint = SpeechHint.MIXED,
-    val reviewFactId: Long? = null
+    val reviewFactId: Long? = null, val summarising: Boolean = false
 )
 interface Actions {
     fun record(title: String? = null)
@@ -152,6 +155,7 @@ interface Actions {
     fun openSuggestion()
     fun dismissSuggestion()
     fun retry(speakerCount: Int? = null)
+    fun summariseTranscript()
     fun play(turnId: Long)
     fun playForEdit(turnId: Long)
     fun playAll()

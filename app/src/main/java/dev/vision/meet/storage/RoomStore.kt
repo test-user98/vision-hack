@@ -7,7 +7,7 @@ import dev.vision.meet.Fact
 import dev.vision.meet.FactType
 import dev.vision.meet.audioOnlyOverlap
 import dev.vision.meet.notes.CaptionContext
-import dev.vision.meet.notes.Grounding
+import dev.vision.meet.SummaryEvidence
 import dev.vision.meet.reviewState
 import dev.vision.meet.RetainPreviousResult
 import dev.vision.meet.Meeting
@@ -36,18 +36,22 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
 
     override suspend fun recent(): List<Meeting> = dao.recent().map { it.meeting.reviewState() }
 
-    override suspend fun get(id: String): Detail? = db.withTransaction {
-        val session = dao.session(id) ?: return@withTransaction null
+    override suspend fun get(id: String): Detail? = db.withTransaction { readDetail(id) }
+
+    private suspend fun readDetail(id: String): Detail? {
+        val session = dao.session(id) ?: return null
         val links = evidenceByFact(id)
         val turns = dao.turns(id).map { it.turn }
         val byId = turns.associateBy { it.id }
         val rows = dao.facts(id)
-        val facts = rows.map { it.displayFact(links.getValue(it.id), byId, turns) }
+        val ratings = feedbackFor(id, turns)
+        val summaries = SummaryEvidence(turns, ratings)
+        val facts = rows.map { it.displayFact(links.getValue(it.id), summaries) }
         val skipped = dao.skippedNotes(id).toSet()
-        Detail(
+        return Detail(
             session.meeting.reviewState(), turns, facts,
             dao.aliases(id).associate { it.speaker to it.name },
-            feedback = feedbackFor(id, turns),
+            feedback = ratings,
             confirmedFactIds = rows.filter { it.edited && !it.review }.mapTo(mutableSetOf()) { it.id },
             skippedFactIds = if (skipped.isEmpty()) emptySet() else facts
                 .filter { it.signature(byId) in skipped }.mapTo(mutableSetOf()) { it.id }
@@ -56,13 +60,40 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
 
     // Older prompts could supply a topic. Use the same effective status for display
     // and replay protection. Human confirmations always take precedence.
-    private fun FactRow.displayFact(links: List<Long>, byId: Map<Long, Turn>, ordered: List<Turn>): Fact {
+    private fun FactRow.displayFact(links: List<Long>, summaries: SummaryEvidence): Fact {
         val fact = toFact(links)
         if (type != FactType.POINT || edited || review) return fact
-        val source = links.mapNotNull(byId::get)
-        return if (source.any { it.overlap } || !Grounding.supportsTopic(text, source, ordered)) {
-            fact.copy(review = true)
-        } else fact
+        return if (summaries.supports(fact)) fact else fact.copy(review = true)
+    }
+
+    // Model inference runs outside Room. If the user edited, deleted, retried or already
+    // summarised the meeting in the meantime, discard this stale result in its entirety.
+    override suspend fun appendSummary(snapshot: Detail, points: List<Fact>): Boolean = db.withTransaction {
+        val id = snapshot.meeting.id
+        val current = readDetail(id) ?: return@withTransaction false
+        if (current != snapshot || current.meeting.stage !in setOf(Stage.READY, Stage.PARTIAL) ||
+            current.facts.any { it.type == FactType.POINT } || points.size !in 1..3) return@withTransaction false
+
+        val summaries = SummaryEvidence(current.turns, current.feedback)
+        if (!points.all(summaries::supports)) return@withTransaction false
+        // Rejections use the immutable audio-source signature even when text was corrected.
+        val raw = current.turns.associateBy(Turn::id)
+        val rejected = dao.rejections(id).toSet()
+        val accepted = points.filterNot { it.signature(raw) in rejected }.distinctBy { it.text.trim().lowercase() }
+        if (accepted.isEmpty()) return@withTransaction false
+
+        val rows = dao.facts(id)
+        val last = maxOf(0L, rows.maxOfOrNull { it.id } ?: 0L)
+        val lastPosition = rows.maxOfOrNull { it.position } ?: -1
+        if (last > Long.MAX_VALUE - accepted.size || lastPosition > Int.MAX_VALUE - accepted.size)
+            return@withTransaction false
+        val items = accepted.mapIndexed { i, item -> item.copy(id = last + i + 1L) }
+        dao.insertFacts(items.mapIndexed { i, item -> FactRow.from(id, lastPosition + i + 1, item, false) })
+        dao.insertLinks(items.flatMap { item ->
+            item.evidence.mapIndexed { i, turn -> EvidenceRow(id, item.id, i, turn) }
+        })
+        record(id, "SAVED_POINT_COUNT", items.size.toLong())
+        true
     }
 
     override suspend fun skipNoteReview(id: String, factId: Long) = db.withTransaction {
@@ -243,8 +274,9 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
             // Do this before saving a new profile, clearing facts or replacing evidence.
             if (finalState != null) {
                 // Rejections and human corrections can change the category coverage after inference.
+                val summaries = SummaryEvidence(oldTurns, feedbackFor(id, oldTurns))
                 val supportedBefore = previous.filter {
-                    it.id >= 0 && !it.displayFact(oldLinks.getValue(it.id), original, oldTurns).review
+                    it.id >= 0 && !it.displayFact(oldLinks.getValue(it.id), summaries).review
                 }
                 if (supportedBefore.isNotEmpty() && (current.any { it.review } ||
                         supportedBefore.any { before -> current.none { it.type == before.type } })) {
@@ -440,8 +472,13 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
             "OVERLAP_COUNT" to "Turns with overlapping voices",
             "AUDIO_ONLY_COUNT" to "Overlap clips without words",
             "SAVED_ACTION_COUNT" to "Tasks recovered from saved speech",
+            "SAVED_POINT_COUNT" to "Summary points from saved speech",
             "UNASSIGNED_COUNT" to "Turns with unknown speaker",
             "REVIEW_OVERLAP" to "Check overlapping speech",
+            "REVIEW_QUANTITY" to "Check the quantity",
+            "SUMMARY_POINT_COUNT" to "Verified summary points",
+            "SUMMARY_UNVERIFIED" to "No new summary verified",
+            "SUMMARY_INTERRUPTED" to "Summary interrupted",
             "REVIEW_OWNER" to "Check the owner",
             "REVIEW_DATE" to "Check the date",
             "REVIEW_DECISION" to "Check the decision",

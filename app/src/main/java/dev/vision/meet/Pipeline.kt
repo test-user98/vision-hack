@@ -104,6 +104,9 @@ internal class Pipeline(
             require(facts.distinctBy(Fact::id).size == facts.size)
             require(facts.all { it.evidence.isNotEmpty() && it.evidence.all(ids::containsKey) })
             if (facts.isEmpty()) emit(Update(Update.Kind.TRACE, "NO_SUPPORTED_NOTES"))
+            emit(Update(Update.Kind.TRACE, "SUMMARY_POINT_COUNT", facts.count {
+                it.type == FactType.POINT && !it.review && it.evidence.none { id -> ids.getValue(id).overlap }
+            }.toLong()))
             facts.forEach { fact ->
                 val check = ReviewPolicy.check(fact, fact.evidence.map(ids::getValue))
                 if (check != null) emit(Update(Update.Kind.TRACE, "REVIEW_${check.name}"))

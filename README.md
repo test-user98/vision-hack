@@ -1,6 +1,6 @@
 # Minutes
 
-**[Try the interactive demo](https://minutes-visionhack.vercel.app/)** · **[View the six-slide PDF](https://minutes-visionhack.vercel.app/Minutes-Demo.pdf)**
+**[Try the interactive demo](https://minutes-visionhack.vercel.app/)** · **[View the six-slide PDF](https://minutes-visionhack.vercel.app/Minutes-Demo.pdf)** · **[PowerPoint](https://minutes-visionhack.vercel.app/Minutes-Demo.pptx)**
 
 Minutes turns an in-person meeting into a speaker-labelled transcript, a summary and dated tasks, all on an Android phone in airplane mode. Tap a timestamp to hear the original agreement.
 
@@ -28,11 +28,15 @@ Tap the tuning icon on Home. Leave the language on **Auto** for Hinglish. For a 
 
 If the same person appears under several labels, tap **Regenerate notes** and choose the number of people who actually spoke, from two to six. Leave it on **Auto** when unsure. This choice only affects that retry. It can merge voices and change labels. A failed retry preserves earlier results.
 
-In Auto, common English words and phrases written phonetically in Devanagari can appear in Latin script. For example, “हाय देयर, और क्या बात हो रही है?” appears as “Hi there, और क्या बात हो रही है?”. This short dictionary can miss words or misread them. Use **Transcript → Meeting options → Show original text** to see what the recogniser returned. Timings and recorded speech stay intact.
+In Auto, common English words and phrases written phonetically in Devanagari can appear in Latin script. For example, “हाय देयर, और क्या बात हो रही है?” appears as “Hi there, और क्या बात हो रही है?”. Common explicitly spoken clocks such as “six thirty PM” and “दस पी एम” appear as 6:30 PM and 10 PM. This formatter can miss words and cannot correct a number already misheard by speech recognition. Use **Transcript → Meeting options → Show original text** to see what the recogniser returned. Timings and recorded speech stay intact.
 
 ## Finding a recap
 
 After Stop, **Notes & tasks** shows Summary, Decisions when present and Action items. Tap **To-dos** to jump to tasks. If no topic was generated, a labelled recap uses supported decisions and tasks. Reopening a completed older meeting with no actions checks for explicit commitments in the saved transcript without replaying the audio. This leaves disputed speech and rejected notes alone.
+
+If no topic was saved, choose **Summarise transcript** in the Summary section. This runs the on-device language model on saved, undisputed lines, including transcript corrections. It skips overlapping speech and keeps existing actions intact. Summary sentences link to their source intervals. A failed or unverified attempt leaves the meeting intact.
+
+A direct task such as “Post two demo videos by 6:30 PM” can remain open until someone takes responsibility. If the recogniser writes “post to demo videos”, listen to confirm the quantity before accepting it.
 
 Use **Transcript** for the original wording and **Voices overlap · listen** to hear intervals where two or more speakers were detected but no text was recognised. A marker requires at least 200 ms of uncovered overlap. It does not count as a word or become a source for model claims. Human-added actions can point to the recording. A recording with no recognised words at all still uses the recovery screen.
 
@@ -63,7 +67,7 @@ On six S25 test clips, **Distant voices · beta** reduced overall word error fro
 
 | Command | Check |
 | --- | --- |
-| `python3 tools/recap_check.py` | With matching app and test APKs installed and the phone idle, check two dated obligations and a summary with the real notes engine on fictional text |
+| `python3 tools/recap_check.py` | With matching app and test APKs installed and the phone idle, check two dated obligations and a summary with the real notes engine on fictional text. Add `--videos` for the timed task with clear and ambiguous quantities, a discussion summary and a transcript-only pass |
 | `python3 -m unittest discover -s tests -v` | Host-side scoring and safe deployment tooling |
 | `python3 tools/score.py tests/fixtures/expected.json tests/fixtures/actual.json` | Demonstrate the scoring method on fictional examples |
 | `python3 tools/speech_models.py --verify-only` | Check the speech runtime and all speech assets locally |
@@ -71,7 +75,7 @@ On six S25 test clips, **Distant voices · beta** reduced overall word error fro
 | `./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest` | Run JVM tests and compile the app and instrumentation suite |
 | `./gradlew :app:connectedDebugAndroidTest` | Run Room and Compose checks on a dedicated, authorised test device |
 
-With the idle test phone unlocked, use `./tools/phone-check.sh --checks-only` for the 50 interface, storage, timing and scoring checks. It builds and installs only the test APK against a matching installed app. It skips recordings. Use `./tools/phone-check.sh "$HOME/Desktop/your-test-wavs"` for deployment, the same checks, synthetic notes and two replays. It expects one 120-second WAV starting with `hinglish_` and one 300-second WAV starting with `english_05m00s_`. It checks durations before deployment and refuses ambiguous matches. For different files, see [offline scoring](tools/evaluation.md).
+With the idle test phone unlocked, use `./tools/phone-check.sh --checks-only` for the 56 interface, storage, timing and scoring checks. It builds and installs only the test APK against a matching installed app. It skips recordings. Use `./tools/phone-check.sh "$HOME/Desktop/your-test-wavs"` for deployment, the same checks, synthetic notes and two replays. It expects one 120-second WAV starting with `hinglish_` and one 300-second WAV starting with `english_05m00s_`. It checks durations before deployment and refuses ambiguous matches. For different files, see [offline scoring](tools/evaluation.md).
 
 The Python device commands and phone-check script hold a shared lock in this checkout. Finish any meeting before testing. Android instrumentation restarts Minutes. Run one device job at a time, including direct Gradle device tasks. A locked-out second job exits immediately. Use distinct output logs to preserve earlier results.
 

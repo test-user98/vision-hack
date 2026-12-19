@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.Summarize
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -80,6 +81,9 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
     val highlights = remember(detail) {
         if (FactType.POINT !in groups && recap.isNullOrBlank()) detail.reviewHighlights() else emptyList()
     }
+    val offerSummary = remember(detail) {
+        finished && FactType.POINT !in groups && detail.summaryTurns().isNotEmpty()
+    }
     // Excerpts stay inside the summary header, keeping both task shortcuts in sync.
     val taskIndex = listOf(partial, reviewCount > 0).count { it } +
         sections.takeWhile { it != FactType.ACTION }.sumOf { 1 + groups[it].orEmpty().size }
@@ -113,6 +117,11 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
             toggleScript = { original = !original }) { dialog = it }
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             state.status?.let { Notice(it, dismiss = actions::dismiss) }
+            if (state.summarising) {
+                Text("Writing an English summary from saved text…", style = Small, color = Spruce,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Spruce)
+            }
             TabChoice(transcript) {
                 source = null
                 transcript = it
@@ -208,6 +217,7 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
                             FactType.POINT -> SummaryHeading(
                                 taskCount, rows.isEmpty(), recap, highlights, detail.turns.isNotEmpty(),
                                 playing = play, enabled = !state.busy,
+                                onSummarise = if (offerSummary) actions::summariseTranscript else null,
                                 onTasks = { notesPosition.requestScrollToItem(taskIndex) },
                                 onTranscript = { transcript = true; source = null },
                                 onHighlight = { turn ->
@@ -317,14 +327,14 @@ private fun TopBar(
     var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onHome) {
+        IconButton(onClick = onHome, enabled = !busy) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to meetings", tint = Ink)
         }
         Column(Modifier.weight(1f)) {
             Text(meeting.title, style = Subheading, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(whenText(meeting.startedAt, "d MMM · h:mm a") + " · " + clock(meeting.durationMs), style = Small)
         }
-        FilledIconButton(onClick = onPlay) {
+        FilledIconButton(onClick = onPlay, enabled = !busy) {
             Icon(
                 if (play == null) Icons.Default.PlayArrow else Icons.Default.Stop,
                 contentDescription = if (play == null) "Play full recording" else "Stop playback",
@@ -361,7 +371,7 @@ private fun TopBar(
 @Composable
 private fun SummaryHeading(
     taskCount: Int, empty: Boolean, recap: String?, highlights: List<Turn>, hasTranscript: Boolean,
-    playing: Long?, enabled: Boolean,
+    playing: Long?, enabled: Boolean, onSummarise: (() -> Unit)?,
     onTasks: () -> Unit, onTranscript: () -> Unit, onHighlight: (Turn) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -373,6 +383,11 @@ private fun SummaryHeading(
             }
         }
         if (empty) Panel {
+            if (onSummarise != null) {
+                Action("Summarise transcript", Icons.Outlined.Summarize, Modifier.fillMaxWidth(),
+                    enabled = enabled, onClick = onSummarise)
+                Text("Creates an English summary on this phone. Your tasks stay unchanged.", style = Small)
+            }
             if (!recap.isNullOrBlank()) {
                 Text(recap, style = Body)
                 Text("From the decisions and tasks below", style = Small)

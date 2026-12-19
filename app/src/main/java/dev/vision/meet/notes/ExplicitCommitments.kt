@@ -26,7 +26,7 @@ internal object ExplicitCommitments {
     private val verbs = words(
         "send share email draft prepare write create check review submit deliver schedule book update " +
             "finish complete publish confirm contact call test fix order finalise finalize upload verify " +
-            "arrange organise organize release present print file provide design compile collect give",
+            "arrange organise organize release present print file provide design compile collect give post",
     )
     private val decisions = words("pilot launch run use adopt start choose hire open approve approved switch extend keep move offer")
     private val excluded = words(
@@ -90,6 +90,10 @@ internal object ExplicitCommitments {
     // Transliteration can expose a promise cue without proving the rest of the sentence.
     // Require an independently recognised task, including its verb, for every such citation.
     fun supportsReading(reading: Turn, proposedText: String): Boolean {
+        val parsed = SpokenObligations.inTurn(reading)
+        if (parsed.isNotEmpty()) return parsed.singleOrNull {
+            taskWords(it) == taskWords(proposedText)
+        }?.review == false
         val action = explicit(reading, null) ?: return false
         return action.type == FactType.ACTION && taskWords(action) == taskWords(proposedText)
     }
@@ -216,6 +220,7 @@ internal object ExplicitCommitments {
             }
             if (Grounding.withdrawsClaim(line, fact.text, immediate = adjacent)) return later.id
             if (adjacent) {
+                if (SpokenObligations.retractsOrder(fact, line) || SpokenObligations.deniesTime(fact, line)) return later.id
                 // A verified correction to a different task in the same caption is not a dispute.
                 if (candidates[last].any { it.evidence.last() == later.id && !sameWork(fact, it) }) {
                     adjacent = false

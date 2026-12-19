@@ -27,8 +27,42 @@ def passed(row, brief=False):
                  or (row["points"] == 0 and row["outcome_summary"] == 1)))
 
 
+VIDEO_FIELDS = set("""ok ambiguous summary_only facts valid_refs points topic_hits summary_hits
+                   decision_hit dropped_hits tasks task_hit open time_hit review quantity_errors
+                   summary_retries fallbacks errors elapsed_ms""".split())
+
+
+def videos_passed(row, ambiguous=False, summary_only=False):
+    if row.keys() != VIDEO_FIELDS or any(type(v) is not int or v < 0 for v in row.values()):
+        return False
+    expected = int(not summary_only)
+    return (row["ok"] == 1 and row["errors"] == row["dropped_hits"] == row["quantity_errors"] == 0
+            and row["ambiguous"] == int(ambiguous) and row["summary_only"] == int(summary_only)
+            and row["elapsed_ms"] > 0 and row["facts"] == row["valid_refs"] == row["points"] + 2 * expected
+            and 0 < row["summary_hits"] <= row["topic_hits"] == row["points"] <= 3
+            and row["tasks"] == row["task_hit"] == row["open"] == row["time_hit"] == row["decision_hit"] == expected
+            and row["review"] == int(ambiguous and not summary_only))
+
+
+def check_videos(phone, digests):
+    success = True
+    for ambiguous, summary_only in [(False, False), (True, False), (False, True)]:
+        measure.check_pair(phone, *digests)
+        cmd = rehearse.filtered_command("dev.vision.meet.DemoVideosNotesTest",
+                                        ["-e", "videos", "true", "-e", "ambiguous", str(ambiguous).lower(),
+                                         "-e", "summaryOnly", str(summary_only).lower()], "videos", VIDEO_FIELDS)
+        row = rehearse.read_metrics(rehearse.run_test(phone, cmd, 120), "videos", VIDEO_FIELDS)
+        accepted = videos_passed(row, ambiguous, summary_only)
+        print(json.dumps({"videos_passed": int(accepted), **row}), flush=True)
+        success &= accepted
+    return success
+
+
 def main():
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--videos", action="store_true",
+                        help="Also require a supported discussion summary, timed task and transcript-only recovery.")
+    opts = parser.parse_args()
     try:
         phone = deploy.Phone()
         phone.check()
@@ -43,6 +77,8 @@ def main():
             result = rehearse.read_metrics(rehearse.run_test(phone, cmd, 120), "obligations", FIELDS)
             print(json.dumps({"two_speakers": 1, "brief": int(brief), **result}), flush=True)
             success &= passed(result, brief)
+        if opts.videos:
+            success &= check_videos(phone, digests)
         launched = measure.relaunch(phone, digests)
         print(json.dumps({"recaps_ok": int(success), "launched": int(launched)}), flush=True)
         return int(not (launched and success))

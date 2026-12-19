@@ -13,6 +13,18 @@ class ReviewPolicyTest {
         assertNull(ReviewPolicy.check(task.copy(owner = null), listOf(voice)))
     }
 
+    @Test fun ambiguousNumberPromptsForQuantityInsteadOfInventingAnOwner() {
+        val open = task.copy(text = "Post demo videos", owner = null, due = "6:30 PM", review = true)
+        listOf("Post to demo videos", "पोस्ट टू डेमो वीडियोज").forEach {
+            val line = voice.copy(text = it)
+            assertEquals(ReviewPolicy.Check.QUANTITY, ReviewPolicy.check(open, listOf(line)))
+            assertEquals(ReviewPolicy.Check.DETAIL, ReviewPolicy.check(open.copy(text = "Submit"), listOf(line)))
+            assertEquals(ReviewPolicy.Check.OVERLAP, ReviewPolicy.check(open, listOf(line.copy(overlap = true))))
+        }
+        assertEquals(ReviewPolicy.Check.OWNER,
+            ReviewPolicy.check(open, listOf(voice.copy(text = "Post two demo videos"))))
+    }
+
     @Test fun highRiskSourcesComeBeforeOtherFields() {
         val mismatch = task.copy(owner = "Speaker B")
         assertEquals(ReviewPolicy.Check.OWNER, ReviewPolicy.check(mismatch, listOf(voice)))

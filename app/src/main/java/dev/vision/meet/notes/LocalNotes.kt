@@ -11,7 +11,6 @@ import com.google.ai.edge.litertlm.ResponseFormat
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import dev.vision.meet.Fact
-import dev.vision.meet.audioOnlyOverlap
 import dev.vision.meet.NotesEngine
 import dev.vision.meet.Turn
 import java.io.File
@@ -35,6 +34,12 @@ class LocalNotes(
     override suspend fun generateWithContext(turns: List<Turn>, startedAt: Long) = generate(turns, startedAt)
 
     override suspend fun generate(turns: List<Turn>, startedAt: Long): List<Fact> =
+        runModel(turns, startedAt, summaryOnly = false)
+
+    override suspend fun summarise(turns: List<Turn>, startedAt: Long): List<Fact> =
+        runModel(turns, startedAt, summaryOnly = true)
+
+    private suspend fun runModel(turns: List<Turn>, startedAt: Long, summaryOnly: Boolean): List<Fact> =
         withContext(Dispatchers.Default) {
             if (turns.none { it.text.isNotBlank() }) return@withContext emptyList()
             check(available()) { "Notes model missing or incomplete" }
@@ -63,7 +68,7 @@ class LocalNotes(
                                     samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 0.0),
                                     thinkingConfig = ThinkingConfig(enableThinking = false),
                                     enableResponseFormat = format != null,
-                                    maxOutputToken = if (summary) 144 else 512,
+                                    maxOutputToken = if (summary) 192 else 512,
                                 )
                                 // Each request has a fresh KV cache. The weights are loaded only once.
                                 return engine.createConversation(settings).use {
@@ -84,9 +89,11 @@ class LocalNotes(
                             }
                             return decode(null)
                         }
+                        val pipeline = NotesPipeline(onEvent)
+                        // A saved-transcript request never regenerates tasks or touches the recogniser.
+                        if (summaryOnly) return@use pipeline.summarise(turns) { ask(it, true) }
                         val candidates = try {
-                            NotesPipeline(onEvent).extract(turns.filterNot { it.audioOnlyOverlap },
-                                startedAt, summary = { prompt ->
+                            pipeline.extract(turns, startedAt, summary = { prompt ->
                                 try {
                                     ask(prompt, true)
                                 } catch (cancel: CancellationException) {

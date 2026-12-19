@@ -2,6 +2,7 @@ package dev.vision.meet.notes
 
 import dev.vision.meet.Fact
 import dev.vision.meet.FactType
+import dev.vision.meet.Hinglish
 import dev.vision.meet.Turn
 
 /** A short-lived reading for extraction. Never replace a caption, its times or its speaker. */
@@ -17,7 +18,7 @@ internal object CaptionContext {
             """(?:\d{1,2}(?::\d\d)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s*[ap]\.?\s*m\.?)?)""",
         RegexOption.IGNORE_CASE)
     private val unfinished = Regex("""\b(?:a|an|the|our|my|with|for|to|by|on|by next|on next)$""", RegexOption.IGNORE_CASE)
-    private val correction = Regex("""(?:(?:no|actually|correction|instead)(?: make (?:that|it))?|make (?:it|that)|change it to)(?: by| on)?$""",
+    private val correction = Regex("""(?:(?:no|actually|correction|instead)(?: make (?:that|it))?|make (?:it|that)|change (?:it|that) to)(?: by| on)?$""",
         RegexOption.IGNORE_CASE)
     private val tentative = Regex("""^(?:if|unless|only if|provided|subject to|maybe|suppose|for example|not|never|don't|do not|agar|nahi|नहीं|अगर)\b""",
         RegexOption.IGNORE_CASE)
@@ -46,7 +47,10 @@ internal object CaptionContext {
             lead.matches(left) -> cue.containsMatchIn(right) || partialCue.containsMatchIn(right)
             partialCue.containsMatchIn(left) -> right.startsWith("to ", true) ||
                 right.startsWith("need", true) || right.startsWith("have", true) || right.startsWith("will ", true)
-            rest == null -> false
+            // The joined text must still pass the full timed instruction parser.
+            rest == null -> SpokenObligations.startsOrder(left) &&
+                (left.endsWith(" by", true) || left.contains(" by ", true) ||
+                    right.startsWith("by ", true) || tail.equals("by", true))
             cue.find(right)?.range?.first == 0 -> false
             fuse || rest.isEmpty() || ExplicitCommitments.taskVerb(rest) -> true
             unfinished.containsMatchIn(rest) || right.startsWith("with ", true) -> true
@@ -93,7 +97,7 @@ internal object CaptionContext {
     }
 
     fun supplement(turns: List<Turn>, facts: List<Fact>): List<Fact> {
-        val ordered = turns.sortedBy(Turn::startMs)
+        val ordered = turns.map(Hinglish::forNotes).sortedBy(Turn::startMs)
         val readings = mutableListOf<Reading>()
         var i = 0
         while (i < ordered.size) {
@@ -108,9 +112,15 @@ internal object CaptionContext {
             if (fact.type != FactType.ACTION) return@map fact
             val draft = fact.copy(evidence = fact.evidence.map { canonical[it] ?: it }.distinct())
             val reading = draft.evidence.singleOrNull()?.let(byId::get) ?: return@map draft
-            if (reading.parts.size == 1) return@map draft
+            if (reading.parts.size == 1 && !SpokenObligations.startsOrder(reading.turn.text)) return@map draft
             val needs = SpokenObligations.inTurn(reading.turn)
             if (needs.isEmpty()) return@map draft
+            // An isolated quantity or time may not support a draft until its adjacent
+            // caption is included. Prefer the independently verified whole instruction.
+            if (reading.parts.size > 1 && SpokenObligations.startsOrder(reading.turn.text) &&
+                draft.owner == null && draft.due == null && needs.size == 1 &&
+                SpokenObligations.sameOrder(draft.text, needs.single().text))
+                return@map needs.single().copy(id = draft.id)
             // A draft may have provided only a verb or inferred an object absent from speech.
             val matched = SpokenObligations.resolve(draft.id, draft.text, listOf(reading.turn),
                 draft.owner, draft.due, null)
@@ -123,9 +133,12 @@ internal object CaptionContext {
         val blocked = mutableMapOf<Long, Long>()
         for ((previous, next) in readings.zipWithNext { a, b -> a.turn to b.turn }) {
             if (!adjacent(previous, next) || previous.text.trimEnd().lastOrNull() in sentence) continue
+            if (SpokenObligations.startsOrder(next.text) && SpokenObligations.disclaimsOrder(previous.text))
+                blocked[next.id] = previous.id
             if (tentative.containsMatchIn(previous.text.trim()) && !cue.containsMatchIn(previous.text))
                 blocked[next.id] = previous.id
-            if (tentative.containsMatchIn(next.text.trim())) blocked[previous.id] = next.id
+            if (tentative.containsMatchIn(next.text.trim()) && SpokenObligations.correction(next.text) == null)
+                blocked[previous.id] = next.id
         }
         val result = ExplicitCommitments.supplement(readings.map(Reading::turn), drafts)
         return result.mapIndexedNotNull { index, fact ->
