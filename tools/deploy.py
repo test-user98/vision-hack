@@ -190,11 +190,11 @@ class Phone:
         progress("launched", total, total)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", help="Target device from adb devices")
     parser.add_argument("--fast", action="store_true", help="Also install the optional 160 ms encoder")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     phone = Phone(args.serial)
     try:
         progress("usb_check")
@@ -214,4 +214,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if __package__:
+        from . import phone_lock
+    else:
+        import phone_lock
+    raise SystemExit(phone_lock.cli(main))

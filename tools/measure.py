@@ -173,6 +173,27 @@ def measure(phone, clip, payload, english, digests):
                 raise rehearse.Refused(f"USB cleanup unconfirmed. Benchmark UUID {token}.") from None
 
 
+def prepare():
+    """Install only the instrumentation, after an idle check on the verified target."""
+    digests = tuple(deploy.speech_models.digest(p) for p in (deploy.APK, rehearse.TEST_APK))
+    rehearse.verify_apk(rehearse.TEST_APK)
+    phone = deploy.Phone()
+    phone.check()
+    rehearse.idle(phone)
+    rehearse.verify_target(phone, digests[0])
+    phone.private("test -d .")
+    if "Success" not in phone.adb("install", "-r", "-t", str(rehearse.TEST_APK)).splitlines():
+        raise rehearse.Refused("Android test APK installation failed.")
+    check_pair(phone, *digests)
+    return phone, digests
+
+
+def relaunch(phone, digests):
+    check_pair(phone, *digests)
+    launched = phone.adb("shell", "am", "start", "-W", "-n", "dev.vision.meet/.MainActivity")
+    return "Status: ok" in launched
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
@@ -183,22 +204,13 @@ def main():
     args = parser.parse_args()
     try:
         jobs = selected(args.directory, args.references, args.fixture)
-        digests = tuple(deploy.speech_models.digest(p) for p in (deploy.APK, rehearse.TEST_APK))
-        rehearse.verify_apk(rehearse.TEST_APK)
-        phone = deploy.Phone()
-        phone.check()
-        rehearse.idle(phone)
-        rehearse.verify_target(phone, digests[0])
-        phone.private("test -d .")
-        if "Success" not in phone.adb("install", "-r", "-t", str(rehearse.TEST_APK)).splitlines():
-            raise rehearse.Refused("Android test APK installation failed.")
+        phone, digests = prepare()
         failed = False
         if args.check_app:
             if __package__:
                 from . import device_checks
             else:
                 import device_checks
-            check_pair(phone, *digests)
             failed = not device_checks.check(phone)
         phone.private("umask 077; mkdir -p no_backup/rehearsal")
         for i, clip, payload in jobs:
@@ -206,9 +218,7 @@ def main():
             print(json.dumps({"fixture": i, **result}), flush=True)
             failed |= result["ok"] == 0
         if args.check_app:
-            check_pair(phone, *digests)
-            launched = phone.adb("shell", "am", "start", "-W", "-n", "dev.vision.meet/.MainActivity")
-            failed |= "Status: ok" not in launched
+            failed |= not relaunch(phone, digests)
         return int(failed)
     except rehearse.Refused as exc:
         print(str(exc), file=sys.stderr)
@@ -220,4 +230,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if __package__:
+        from . import phone_lock
+    else:
+        import phone_lock
+    sys.exit(phone_lock.cli(main))

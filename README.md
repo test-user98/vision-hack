@@ -46,7 +46,9 @@ The default streaming encoder uses a 560 ms window. To compare the 160 ms encode
 | `./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest` | Run JVM tests and compile the app and instrumentation suite |
 | `./gradlew :app:connectedDebugAndroidTest` | Run Room and Compose checks on a dedicated, authorised test device |
 
-For the original five-clip development set, keep the test handset unlocked. Run `tools/phone-check.sh "$HOME/Desktop/your-test-wavs"` to install, check the known synthetic meeting, replay the third clip quickly, then feed the fourth at normal speed and exercise the UI and storage. This runs the test APK, can restart the application and does not publish code.
+With the idle test phone unlocked, use `./tools/phone-check.sh --checks-only` for the 30 interface, storage, timing and scoring checks. It builds and installs only the test APK against a matching installed app. It skips recordings. Use `./tools/phone-check.sh "$HOME/Desktop/your-test-wavs"` for deployment, the same checks, synthetic notes and two replays. It expects one 120-second WAV starting with `hinglish_` and one 300-second WAV starting with `english_05m00s_`. It checks durations before deployment and refuses ambiguous matches. For different files, see [offline scoring](tools/evaluation.md).
+
+The Python device commands and phone-check script hold a shared lock in this checkout. Finish any meeting before testing. Android instrumentation restarts Minutes. Run one device job at a time, including direct Gradle device tasks. A locked-out second job exits immediately. Use distinct output logs to preserve earlier results.
 
 For local WAV inputs, use the [private replay test](tools/evaluation.md#private-wav-rehearsal-on-android). Use a clean test device for the full instrumentation suite. Never run device tests over a private collection or an active meeting. Performance results require a real phone. [The rehearsal](rollout.md) and [scoring details](tools/evaluation.md) distinguish source tests from measured quality.
 

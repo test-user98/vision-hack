@@ -208,4 +208,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if __package__:
+        from . import phone_lock
+    else:
+        import phone_lock
+    raise SystemExit(phone_lock.cli(main))

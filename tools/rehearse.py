@@ -330,4 +330,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if __package__:
+        from . import phone_lock
+    else:
+        import phone_lock
+    sys.exit(phone_lock.cli(main, offline="--verify-only" in sys.argv[1:]))
