@@ -2,6 +2,7 @@ package dev.vision.meet.notes
 
 import dev.vision.meet.Fact
 import dev.vision.meet.FactType
+import dev.vision.meet.Hinglish
 import dev.vision.meet.Turn
 import java.time.Instant
 import java.time.ZoneId
@@ -63,8 +64,11 @@ Return [] if no specific topic is supported."""
         val facts = mutableListOf<Fact>()
         var id = 1L
         var incomplete = false
-        val coverage = SummaryCoverage(turns)
-        for (batch in batches(turns)) {
+        val readings = turns.map(Hinglish::forNotes)
+        val restored = readings.indices.filter { readings[it].text != turns[it].text }
+            .associate { readings[it].id to readings[it] }
+        val coverage = SummaryCoverage(readings)
+        for (batch in batches(readings)) {
             val previous = facts.filter { it.type != FactType.POINT }.takeLast(6)
             val prompt = buildString {
                 appendLine("Meeting day $date.")
@@ -123,6 +127,17 @@ Return [] if no specific topic is supported."""
                 if (kind == null || text == null || text.length > 240 || !text.any { it.lowercaseChar() in 'a'..'z' } ||
                     (old != null && kind != old.type)) {
                     flag("CITATION_INVALID")
+                    continue
+                }
+                // A first-person promise does not establish a group decision. In particular,
+                // a polite acknowledgement at the start of the line is not an approval.
+                val unsupportedReading = source.any { citation ->
+                    val reading = restored[citation.id] ?: return@any false
+                    kind == FactType.DECISION ||
+                        (kind == FactType.ACTION && !ExplicitCommitments.supportsReading(reading, text))
+                }
+                if (unsupportedReading) {
+                    flag("CLAIM_REJECTED")
                     continue
                 }
                 val next = refs.max() + 1

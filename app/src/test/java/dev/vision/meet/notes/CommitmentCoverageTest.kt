@@ -169,4 +169,64 @@ class CommitmentCoverageTest {
         assertEquals(1, facts.count { it.review })
         assertEquals(3, facts.map { it.id }.distinct().size)
     }
+
+    @Test fun englishPromiseInDevanagariProducesAnActionEvenWhenTheModelMissesIt() {
+        val clip = turn(19, "ठीक है, आई विल सेंड द फाइल बाय फ्राइडे।", "B")
+        val task = Fact(1, FactType.ACTION, "Send the file", listOf(19), "Speaker B", "Friday")
+        assertEquals(listOf(task), notes(listOf(clip)))
+        val predicted = """[{"type":"action","text":"Send the file","owner":"B","due":"Friday","evidence":[1]}]"""
+        assertEquals(listOf(task), notes(listOf(clip), predicted))
+        assertEquals(listOf(task.copy(due = null)), notes(listOf(clip.copy(text = "आई विल सेंड द फाइल"))))
+        assertEquals("ठीक है, आई विल सेंड द फाइल बाय फ्राइडे।", clip.text)
+        assertTrue(notes(listOf(clip.copy(overlap = true))).isEmpty())
+        assertTrue(notes(listOf(clip.copy(speaker = null))).isEmpty())
+        for (line in listOf("आई विल नॉट सेंड द फाइल।", "आई विल सेंड द फाइल इफ approved.",
+            "शायद आई विल सेंड द फाइल।", "आई विल सेंड द फाइल?", "आई विल सेंड द फाइल नहीं।")) {
+            assertTrue(line, notes(listOf(clip.copy(text = line))).isEmpty())
+        }
+        assertTrue(notes(listOf(clip, turn(20, "Cancel that.", "B"))).isEmpty())
+    }
+
+    @Test fun aPlausibleModelDraftCannotPromoteUncertainPhoneticSpeech() {
+        for (line in listOf("आई विल definitely not सेंड द फाइल।", "आई विल try to सेंड द फाइल।",
+            "आई विल सेंड द फाइल. Actually not.", "आई विल सेंड द फाइल or the contract.",
+            "आई विल सेंड द फाइल when approved.", "आई विल नॉट सेंड द फाइल।",
+            "आई विल शेयर द फाइल।", "आई विल सेंड द फाइल इफ approved.")) {
+            for (refs in listOf("1", "1,2")) {
+                val draft = """[{"type":"action","text":"Send the file","evidence":[$refs]}]"""
+                val clips = listOf(turn(1, line), turn(2, "Okay."))
+                val result = try {
+                    notes(clips, draft)
+                } catch (_: InvalidNotes) {
+                    ExplicitCommitments.supplement(clips, emptyList())
+                }
+                assertFalse(line, result.any { it.text == "Send the file" && !it.review })
+            }
+        }
+        val turns = listOf(turn(1, "आई विल सेंड द फाइल।"), turn(2, "नॉट नाउ।"))
+        assertTrue(notes(turns).isEmpty())
+        val draft = """[{"type":"action","text":"Send file","evidence":[1,2]}]"""
+        assertFalse(notes(turns, draft).any { !it.review })
+    }
+
+    @Test fun negativeTaskObjectCannotBeConfirmedFromTheSameKeywords() {
+        val source = listOf(turn(1, "Okay, I will send the report, not the file."))
+        for (type in listOf(FactType.ACTION, FactType.DECISION)) {
+            assertNull(Grounding.validate(1, type, "Send the file", source, null, null, null, null))
+        }
+        assertFalse(Grounding.validate(1, FactType.ACTION, "Send the report", source, null, null, null, null)!!.review)
+    }
+
+    @Test fun aHindiAcknowledgementBeforeAPromiseIsNotADecision() {
+        for (start in listOf("आई विल", "आई विल definitely not", "आई विल try to")) {
+            val rows = listOf(turn(1, "ठीक है, $start सेंड द फाइल।"), turn(2, "I will review the order.", "B"))
+            val draft = """[
+                {"type":"decision","text":"Send the file","evidence":[1]},
+                {"type":"action","text":"Review the order","evidence":[2]}
+            ]"""
+            val facts = notes(rows, draft)
+            assertTrue(facts.none { it.type == FactType.DECISION })
+            assertEquals(if (start == "आई विल") 2 else 1, facts.size)
+        }
+    }
 }

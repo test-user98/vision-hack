@@ -38,7 +38,12 @@ internal object Hinglish {
         pair("ऑल", "राइट", "all right")
         pair("एनी", "क्वेश्चन्स क्वेश्चंस", "Any questions")
         pair("नो", "प्रॉब्लम प्राब्लम", "No problem")
-        pair("आई", "विल", "I will")
+        pair("आई आइ", "विल will", "I will")
+        pair("I i", "विल", "I will")
+        pair("वी", "हैव", "we have")
+        pair("कैन", "वी", "can we")
+        pair("दिस", "इज इज़", "this is")
+        pair("लेट", "मी", "let me")
         pair("आई", "थिंक", "I think")
         pair("वी", "विल", "we will")
         pair("वी", "नीड", "we need")
@@ -95,7 +100,14 @@ internal object Hinglish {
         add("call", "कॉल")
         add("email", "ईमेल इमेल")
         add("message", "मैसेज मेसेज मैसेज़")
-        add("send", "सेंड सेन्ड")
+        add("send", "सेंड सेन्ड सैन्ड")
+        add("submit", "सबमिट")
+        add("prepare", "प्रिपेयर प्रीपेयर")
+        add("verify", "वेरिफाई वेरिफ़ाई")
+        add("attendees", "अटेंडीज अटेंडीज़")
+        add("minutes", "मिनट्स")
+        add("recap", "रीकैप रीकैप्")
+        add("contract", "कॉन्ट्रैक्ट कांट्रैक्ट")
         add("share", "शेयर शेअर")
         add("file", "फाइल फ़ाइल फाईल")
         add("files", "फाइल्स फ़ाइल्स")
@@ -165,6 +177,34 @@ internal object Hinglish {
         add("Sunday", "संडे")
     }
 
+    // Short sounds are ambiguous in isolation. Require local English context on
+    // both sides, without crossing punctuation or a turn boundary.
+    private val beforeArticle = setOf("send", "share", "check", "email", "review", "submit",
+        "update", "confirm", "prepare", "verify", "complete", "fix", "start", "discuss", "schedule")
+    private val days = setOf("monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
+        "sunday", "today", "tomorrow")
+    private fun inContext(value: String, text: String, pieces: List<MatchResult>, i: Int): String? {
+        if (value !in connectors || i == 0 || i == pieces.lastIndex) return null
+        fun contiguous(at: Int) = text.substring(pieces[at].range.last + 1, pieces[at + 1].range.first)
+            .all { it == ' ' || it == '\t' }
+        if (!contiguous(i - 1) || !contiguous(i)) return null
+        fun english(at: Int): String {
+            val raw = normal(pieces[at].value)
+            return if (raw == "विल") "will" else (words[raw] ?: raw).lowercase()
+        }
+        val left = english(i - 1)
+        val right = english(i + 1)
+        if (!left.all { it in 'a'..'z' } || !right.all { it in 'a'..'z' }) return null
+        return when (value) {
+            "द" -> "the".takeIf { left in beforeArticle }
+            "बाय" -> "by".takeIf { right in days }
+            "नॉट", "नाट" -> "not".takeIf { left == "will" }
+            "इफ", "इफ़" -> "if"
+            else -> null
+        }
+    }
+    private val connectors = setOf("द", "बाय", "नॉट", "नाट", "इफ", "इफ़")
+
     fun display(text: String): String {
         if (text.none { it in '\u0900'..'\u097f' }) return text
         val pieces = token.findAll(text).toList()
@@ -178,7 +218,7 @@ internal object Hinglish {
             val space = next?.let { text.substring(part.range.last + 1, it.range.first) }
             val phrase = if (next != null && space != null && space.all { it == ' ' || it == '\t' })
                 pairs["$value ${normal(next.value)}"] else null
-            val rendered = phrase ?: words[value]
+            val rendered = phrase ?: words[value] ?: inContext(value, text, pieces, i)
             if (rendered != null) {
                 out.append(text, pos, part.range.first)
                 val sentenceStart = i == 0 || text.substring(pieces[i-1].range.last + 1, part.range.first)
@@ -190,6 +230,16 @@ internal object Hinglish {
             i++
         }
         return if (pos == 0) text else out.append(text, pos, text.length).toString()
+    }
+
+    // Make a temporary reading for an English commitment written in Hindi letters.
+    // Never translate Hindi content, strip conditions, or change the evidence interval.
+    private val commitment = Regex(
+        """^(?:(?:ठीक है|हाँ|हां|okay)[,।.! ]+)?I will [A-Za-z][A-Za-z ,.?!'’।]*$""", RegexOption.IGNORE_CASE)
+    fun forNotes(turn: Turn): Turn {
+        if (turn.text.none { it in '\u0900'..'\u097f' }) return turn
+        val text = display(turn.text)
+        return if (text != turn.text && commitment.matches(text.trim())) turn.copy(text = text) else turn
     }
 
     fun reading(turn: Turn, hint: SpeechHint, feedback: TranscriptFeedback?): String =

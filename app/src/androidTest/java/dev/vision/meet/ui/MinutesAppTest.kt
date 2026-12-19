@@ -476,6 +476,40 @@ class MinutesAppTest {
         compose.runOnIdle { screen.value = screen.value.copy(status = null) }
         compose.onNodeWithText("Transcript").assertIsSelected()
     }
+
+    @Test fun calendarRecordingRequiresATapAndCarriesTheEventTitle() {
+        val event = Event("Prototype review", 100_000L, 400_000L)
+        show(state.copy(current = null, calendarAllowed = true, events = listOf(event)))
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Record"))
+        compose.onNodeWithText(event.title).assertIsDisplayed()
+        compose.runOnIdle { assertEquals(0, actions.starts) }
+        compose.onNodeWithText("Record").performClick()
+        compose.runOnIdle {
+            assertEquals(1, actions.starts)
+            assertEquals(event.title, actions.title)
+        }
+    }
+
+    @Test fun switchedPromiseAppearsInNotesAutomaticallyWithLinkedAudioAndSharedSpeakers() {
+        val voice = turn.copy(text = "ठीक है, आई विल सेंड द फाइल बाय फ्राइडे।")
+        val shared = Turn(9L, 17_000, 19_000, "One more point", overlap = true, overlapVoices = "A,B")
+        val clips = listOf(voice, shared)
+        val automatic = dev.vision.meet.notes.ExplicitCommitments.supplement(clips, emptyList())
+        show(state.copy(current = Detail(meeting, clips, automatic, names = mapOf("A" to "Mira"))))
+        compose.onNodeWithText("Notes").assertIsSelected()
+        compose.onNodeWithText("Send the file").assertIsDisplayed()
+        compose.onNodeWithText("Mira  ·  Due Friday").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Play source at 00:14").performClick()
+        compose.onNodeWithText("Transcript").assertIsSelected()
+        compose.onNodeWithText("ठीक है, I will send the file by Friday।").assertIsDisplayed()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("A + B"))
+        compose.onNodeWithContentDescription("Mira, Speaker B").assertHasNoClickAction()
+        compose.runOnIdle {
+            assertEquals(voice.id, actions.played)
+            assertNull(actions.added)
+            assertEquals(0, actions.retries)
+        }
+    }
 }
 
 private class UiActions : Actions {
@@ -493,7 +527,8 @@ private class UiActions : Actions {
     var onSubmit: () -> Unit = {}
     var rejected: Fact? = null
 
-    override fun record(title: String?) { starts++ }
+    var title: String? = null
+    override fun record(title: String?) { this.title = title; starts++ }
     override fun retry(speakerCount: Int?) { retries++; retrySpeakers = speakerCount }
     override fun profile(value: String) { selectedProfile = value }
     override fun hint(value: SpeechHint) { chosenHint = value }

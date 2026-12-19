@@ -12,6 +12,8 @@ internal object ExplicitCommitments {
         RegexOption.IGNORE_CASE,
     )
     private val approval = Regex("""(?:we(?: have|['’]ve)?|the team) (approved the .+)""", RegexOption.IGNORE_CASE)
+    private val acknowledgementBeforePromise = Regex(
+        """^(?:ठीक है|हाँ|हां|okay)[,।.! ]+(?=i will )""", RegexOption.IGNORE_CASE)
     private val promise = Regex("""(?:i (?:will|shall|am going to)|i['’]ll) (.+)""", RegexOption.IGNORE_CASE)
     private val open = Regex("""(?:someone (?:should|must|needs to)|we need to) (.+)""", RegexOption.IGNORE_CASE)
     private val assigned = Regex("""([A-Z][a-z]{1,29}) (?:will|shall) (.+)""")
@@ -53,7 +55,7 @@ internal object ExplicitCommitments {
         RegexOption.IGNORE_CASE,
     )
     private val objection = Regex(
-        """(?:no|nahin?|nhi|नहीं|नही|रहने दो|wait|scratch that|never mind|hold off|""" +
+        """(?:no|not now|नॉट नाउ|अभी नहीं|nahin?|nhi|नहीं|नही|रहने दो|wait|scratch that|never mind|hold off|""" +
             """(?:actually[, ]+)?(?:i changed my mind|we changed our minds?)|""" +
             """i (?:won['’]t|can['’]t|cannot|will not)(?: do (?:it|that|this))?|let['’]s not do (?:it|that|this)|i['’]ll do it)[.!।]*""",
         RegexOption.IGNORE_CASE,
@@ -76,14 +78,25 @@ internal object ExplicitCommitments {
         RegexOption.IGNORE_CASE,
     )
 
+    private fun explicit(turn: Turn, following: Turn?): Fact? {
+        if (turn.overlap || turn.text.length > 180) return null
+        return extract(turn, following)?.takeUnless {
+            it.review || (it.due != null && !supportedDue.matches(it.due))
+        }
+    }
+
+    // Transliteration can expose a promise cue without proving the rest of the sentence.
+    // Require an independently recognised task, including its verb, for every such citation.
+    fun supportsReading(reading: Turn, proposedText: String): Boolean {
+        val action = explicit(reading, null) ?: return false
+        return action.type == FactType.ACTION && taskWords(action) == taskWords(proposedText)
+    }
+
     fun supplement(turns: List<Turn>, facts: List<Fact>): List<Fact> {
-        val ordered = turns.sortedBy { it.startMs }
+        val ordered = turns.map(Hinglish::forNotes).sortedBy { it.startMs }
         val positions = ordered.indices.associateBy { ordered[it].id }
         val candidates = ordered.mapIndexed { index, turn ->
-            if (turn.overlap || turn.text.length > 180) null
-            else extract(turn, ordered.getOrNull(index + 1))?.takeUnless {
-                it.review || (it.due != null && !supportedDue.matches(it.due))
-            }
+            explicit(turn, ordered.getOrNull(index + 1))
         }
         val actionCitations = facts.filter { it.type == FactType.ACTION }
             .flatMap { it.evidence }.groupingBy { it }.eachCount()
@@ -152,7 +165,8 @@ internal object ExplicitCommitments {
             evidence = candidate.evidence)
     }
 
-    private fun taskWords(fact: Fact) = fact.text.lowercase().trimEnd('.', '।').split(spaces)
+    private fun taskWords(fact: Fact) = taskWords(fact.text)
+    private fun taskWords(text: String) = text.lowercase().trimEnd('.', '।').split(spaces)
         .filterNot { it == "the" || it == "a" || it == "an" }
 
     private fun sameWork(a: Fact, b: Fact) =
@@ -202,7 +216,7 @@ internal object ExplicitCommitments {
                 owner = named[1]
                 named[2]
             }
-            else -> (promise.matchEntire(line) ?: open.matchEntire(line))?.groupValues?.get(1) ?: return null
+            else -> (promise.matchEntire(line.replaceFirst(acknowledgementBeforePromise, "")) ?: open.matchEntire(line))?.groupValues?.get(1) ?: return null
         }
         val action = agreement == null
         val suffix = deadline.find(body)?.takeIf { action && hindi == null }

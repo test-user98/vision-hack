@@ -21,6 +21,7 @@ internal object Grounding {
     private val negativeDecision = Regex(
         """\b(?:decided|agreed|decision is)\s+(?:not to|against|to not)\b""", RegexOption.IGNORE_CASE,
     )
+    private val excludedTarget = Regex("""\bnot (?:to )?(?:(?:the|an?|our|your|my) )?([a-z]{3,})\b""")
     private val negativeClaim = Regex("""\b(?:not|against|no|avoid|never)\b""", RegexOption.IGNORE_CASE)
     private val increase = Regex("""\b(?:increas(?:e[sd]?|ing)|rais(?:e[sd]?|ing)|hike[sd]?)\b""")
     private val decrease = Regex("""\b(?:decreas(?:e[sd]?|ing)|reduc(?:e[sd]?|ing)|lower(?:s|ed|ing)?|cut(?:s|ting)?)\b""")
@@ -175,6 +176,13 @@ internal object Grounding {
         val numbers = number.findAll(support).map { it.value }.toSet()
         if (number.findAll(claim).any { it.value !in numbers }) return null
         val anchors = english.findAll(claim).map { it.value }.filterNot { it in stopWords }.toSet()
+        // A transcript can mention both the agreed object and the explicitly excluded one.
+        // Keep weekday corrections in the date validator, where the final day is checked.
+        if (type != FactType.POINT && !negativeClaim.containsMatchIn(claim) &&
+            excludedTarget.findAll(transcript).any {
+                val target = it.groupValues[1]
+                target in anchors && !weekday.matches(target)
+            }) return null
         fun matchesIn(content: String) = anchors.count { word ->
             word in content || when (word) {
                 "send" -> "भेज" in content || "bhej" in content

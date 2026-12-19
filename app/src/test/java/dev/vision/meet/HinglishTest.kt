@@ -38,4 +38,25 @@ class HinglishTest {
         assertEquals("Good morning! दो action items हैं।", Hinglish.display("गुड मॉर्निंग! दो एक्शन आइटम्स हैं।"))
         assertEquals("एक action item है", Hinglish.display("एक एक्शन आइटम है"))
     }
+
+    @Test fun englishAfterHindiRestoresTheWholePhraseIncludingFunctionWords() {
+        val samples = mapOf(
+            "आई विल सेंड द फाइल" to "I will send the file",
+            "ठीक है, आई विल सेंड द फ़ाइल बाय फ्राइडे।" to "ठीक है, I will send the file by Friday।",
+            "हाँ, I विल शेयर द report by Friday!" to "हाँ, I will share the report by Friday!",
+            "ऐसा नहीं है। आई will चेक द बजट। फिर बात करेंगे।" to "ऐसा नहीं है। I will check the budget। फिर बात करेंगे।",
+            "आई विल नॉट सेंड द फाइल।" to "I will not send the file।",
+            "मैंने द लिखा, फाइल दी और बाय बोला।" to "मैंने द लिखा, file दी और बाय बोला।",
+            "सेंड द. फाइल" to "Send द. File",
+            "अभी आई, कल बाई आएगी।" to "अभी आई, कल बाई आएगी।",
+        )
+        for ((raw, expected) in samples) {
+            val source = turn.copy(text = raw)
+            assertEquals(expected, Hinglish.reading(source, SpeechHint.MIXED, null))
+            assertEquals(expected, Hinglish.display(expected))
+            assertEquals(raw, Hinglish.reading(source, SpeechHint.HINDI, null))
+            assertEquals(raw, source.text)
+            assertEquals(turn.wordTimesMs, source.wordTimesMs)
+        }
+    }
 }

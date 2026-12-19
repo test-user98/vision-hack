@@ -1,7 +1,9 @@
 # Minutes · build status
 
 **Milestone 4 of 5 · Build and phone verification**  
-Updated 19 December 2026, 15:42 IST. The new S25 build is ready for an airplane-mode rehearsal. Production clearance is pending.
+Updated 19 December 2026, 15:51 IST. The new S25 build is ready for an airplane-mode rehearsal. Production clearance is pending.
+
+A follow-up for Hindi to English transitions passed 157 JVM tests. The S25 baseline passed twice. On a known transcript it produced a summary point, a decision and three automatic tasks in 6.89–8.22 seconds. The new 42-check run will also exercise the calendar button and an automatic action from a mixed-script example.
 
 **Next phone check** · Verify the saved meeting opens without a retry warning for filtered drafts, play a source and remove a wrong summary. Check a missing task through Transcript → tap a line → Add action. Leave its owner blank, reopen, then confirm it is Open and the source plays. Do not delete existing recordings. The test code changes recognition profiles only for benchmark sessions.
 

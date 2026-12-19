@@ -6,6 +6,10 @@ Continue the Vision Hack build in the vision-hack checkout, branch main. Read th
 
 ## Running now
 
+19 December 2026, 15:51 IST. GitHub [CI 50474992262](https://github.com/test-user98/vision-hack/actions/runs/50474992262) passed on 35e148b. A second S25 run on that app also passed 40 checks, with 35.08% five-minute English WER and the same speaker counts. The new follow-up restores common English promise spellings after a Hindi switch. A generated action based on that reading needs independent matching of the verb and object. Added two phone tests for calendar start and automatic actions with an overlapping line. Host 112/112, JVM 157/157, Android tests compiled. Verify the 42 phone checks on the follow-up before claiming deployment. No live model default change. Trelis files passed local preflight only.
+
+## S25 verified baseline
+
 19 December 2026, 15:42 IST. The S25 installed the updated Android code at fea6b7f (tooling 2382b8f). All seven model files verified, 40/40 phone checks and 152/152 Gradle JVM tests passed. Both generated APKs lack Internet permission. The known-answer test produced one point, one decision and three tasks with five valid references in 8.223 seconds. One validation event was recorded. No stale deadline or dropped idea was accepted. This test used a supplied transcript. The host suite passed 112 tests including a later USB error message change. Keep the original database and recordings in place. Do not downgrade after upgrading to schema 2.
 
 The S25 five-minute English reference replay with Auto and Distant voices took 63.286 s for speech (4.74×) and 10.988 s for speaker labelling. WER was 35.08% (86 substitutions, 162 deletions, 7 insertions across 727 words). It missed 53/113 words in overlap and 109/614 in solo speech. Correct speaker on 423/727 words, 201 unassigned, 103 incorrect. Sampled process PSS averaged 0.78 GiB and peaked at 0.91 GiB during this speech and speaker test. The phone relaunched. This accelerated test skipped notes and microphone capture.
