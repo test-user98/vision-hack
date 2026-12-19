@@ -1,0 +1,50 @@
+name: Minutes Android
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check desktop tooling and private data boundaries
+        run: |
+          bash -n tools/setup-mac.sh
+          bash -n gradlew
+          python3 -m unittest discover -s tests -v
+      - name: Install Android build dependencies
+        run: |
+          sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+          python3 tools/speech_models.py --aar-only
+      - name: Compile both test suites and run JVM tests
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Check merged APK permissions
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions app/build/outputs/apk/debug/app-debug.apk > permissions.txt
+          grep -F 'android.permission.RECORD_AUDIO' permissions.txt
+          if grep -F 'android.permission.INTERNET' permissions.txt; then exit 1; fi
+      - name: Save the debug package without private recordings or model weights
+        uses: actions/upload-artifact@v4
+        with:
+          name: minutes-arm64-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 3
+          if-no-files-found: error
+      - name: Collect unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-tests
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore

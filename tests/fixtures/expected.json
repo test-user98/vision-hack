@@ -1,0 +1,43 @@
+{
+  "durationMs": 15000,
+  "turns": [
+    {
+      "id": 1,
+      "speaker": "A",
+      "text": "हमने १५ stores में pilot तय किया।"
+    },
+    {
+      "id": 2,
+      "speaker": "B",
+      "text": "I'll send the plan by Monday."
+    },
+    {
+      "id": 3,
+      "speaker": "C",
+      "text": "Someone should check inventory."
+    },
+    {
+      "id": 4,
+      "speaker": "B",
+      "text": "Monday नहीं, Tuesday."
+    }
+  ],
+  "facts": [
+    {
+      "type": "DECISION",
+      "text": "Pilot in 15 stores"
+    },
+    {
+      "type": "ACTION",
+      "text": "Send the plan",
+      "owner": "Speaker B",
+      "due": "Tuesday"
+    },
+    {
+      "type": "ACTION",
+      "text": "Check inventory",
+      "owner": null,
+      "due": null
+    }
+  ]
+}

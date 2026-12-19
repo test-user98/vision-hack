@@ -1,0 +1,61 @@
+{
+  "durationMs": 14800,
+  "notesReadyMs": 48000,
+  "firstCorrectWordMs": [
+    450,
+    600,
+    710,
+    890,
+    1000,
+    1730
+  ],
+  "turns": [
+    {
+      "id": 1,
+      "speaker": "Z",
+      "text": "हमने 15 stores में pilot तय किया"
+    },
+    {
+      "id": 2,
+      "speaker": "X",
+      "text": "I’ll send the plan by Monday"
+    },
+    {
+      "id": 3,
+      "speaker": "Y",
+      "text": "Someone should count inventory."
+    },
+    {
+      "id": 4,
+      "speaker": "X",
+      "text": "Monday नहीं Tuesday"
+    }
+  ],
+  "facts": [
+    {
+      "type": "DECISION",
+      "text": "Pilot in 15 stores",
+      "evidence": [
+        1
+      ]
+    },
+    {
+      "type": "ACTION",
+      "text": "Send the plan",
+      "owner": "Speaker X",
+      "due": "Monday",
+      "evidence": [
+        2
+      ]
+    },
+    {
+      "type": "ACTION",
+      "text": "Check inventory",
+      "owner": null,
+      "due": null,
+      "evidence": [
+        8
+      ]
+    }
+  ]
+}
