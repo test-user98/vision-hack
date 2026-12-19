@@ -59,7 +59,8 @@ internal class MeetingRun(private val context: Context, private val hub: Control
         var saved = false
         val count = AtomicLong(0)
         try {
-            store.save(session)
+            // A restart during replay must still attribute the previous evidence to its own model.
+            store.save(if (previous == null) session else session.copy(profile = previous.meeting.profile))
             saved = true
             if (recorder != null) {
                 val requestedStop = requireNotNull(stop)
@@ -225,19 +226,30 @@ internal class MeetingRun(private val context: Context, private val hub: Control
         val confirmed = if (complete) notes.toList() else emptyList()
         if (turns.isEmpty() && warnings.isEmpty()) warnings += "No clear speech was detected."
         val keepPrior = keepExistingResult(previous, complete, labelled, confirmed, warnings.isNotEmpty())
-        when {
-            keepPrior -> warnings += "Kept the previous transcript and notes."
-            turns.isNotEmpty() -> store.result(id, turns, confirmed)
-        }
+        if (keepPrior) warnings += "Kept the previous transcript and notes."
         if (audioProblem) warnings += "Check the affected part of the recording."
         val saved = (if (keepPrior) requireNotNull(previous).meeting else meeting).copy(
             stage = if (warnings.isEmpty() && complete) Stage.READY else Stage.PARTIAL,
             durationMs = meeting.durationMs, message = warnings.joinToString(" ").ifEmpty { null }
         )
-        store.save(saved)
-        trace(id, "TURN_COUNT", turns.size.toLong())
-        trace(id, "REVIEW_COUNT", confirmed.count { it.review }.toLong())
-        trace(id, "FINISH_MS", SystemClock.elapsedRealtime() - stoppedAt)
-        hub.show(id)
+        withContext(NonCancellable) {
+            if (keepPrior || turns.isEmpty()) store.save(saved)
+            else store.result(id, turns, confirmed, finalState = saved)
+            trace(id, "TURN_COUNT", turns.size.toLong())
+            trace(id, "REVIEW_COUNT", confirmed.count { it.review }.toLong())
+            trace(id, "FINISH_MS", SystemClock.elapsedRealtime() - stoppedAt)
+            // A display refresh failure must not overwrite the successfully committed result.
+            try {
+                hub.show(id)
+            } catch (_: Exception) {
+                hub.change { state ->
+                    val recent = (state.recent.filterNot { it.id == id } + saved)
+                        .sortedByDescending { it.startedAt }
+                    state.copy(current = null, recent = recent, busy = false, level = 0f,
+                        partial = "", diagnostics = emptyList(),
+                        status = "Meeting saved. Reopen it to refresh your notes.")
+                }
+            }
+        }
     }
 }

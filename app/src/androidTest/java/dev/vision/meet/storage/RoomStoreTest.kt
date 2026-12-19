@@ -75,6 +75,22 @@ class RoomStoreTest {
         assertEquals(previous, store.get(meeting.id))
     }
 
+    @Test fun modelProvenanceCommitsOnlyWithItsNewEvidence() = runBlocking {
+        store.save(meeting.copy(profile = "cpu", stage = Stage.PROCESSING))
+        store.result(meeting.id, turns, listOf(action))
+        val before = store.get(meeting.id)!!
+        val retry = meeting.copy(profile = "fast/en", stage = Stage.READY)
+        val next = turns.map { it.copy(text = "New words") }
+        val failure = runCatching {
+            store.result(meeting.id, next, listOf(action, action), retry)
+        }
+        assertTrue(failure.isFailure)
+        assertEquals(before, store.get(meeting.id))
+        store.result(meeting.id, next, listOf(action), retry)
+        assertEquals(retry, store.get(meeting.id)!!.meeting)
+        assertEquals(next, store.get(meeting.id)!!.turns)
+    }
+
     @Test fun editsPersistOnRetryWithoutMovingToADifferentSpeaker() = runBlocking {
         store.save(meeting)
         store.result(meeting.id, turns, listOf(action))

@@ -51,6 +51,15 @@ class MinutesAppTest {
         compose.runOnIdle { assertEquals("fast", actions.selectedProfile) }
     }
 
+    @Test fun autoIsTheDefaultAndTheLanguageCanBeChanged() {
+        show(state.copy(current = null))
+        compose.onNodeWithContentDescription("On-device models and diagnostics").performClick()
+        compose.onNodeWithTag("speech-hints").performScrollTo()
+        compose.onNodeWithText("Auto").performScrollTo().assertIsSelected()
+        compose.onNodeWithText("English").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(SpeechHint.ENGLISH, actions.chosenHint) }
+    }
+
     @Test fun evidenceTapOpensTranscriptAndPlaysExactTurn() {
         show()
         compose.onNodeWithText("00:14").performClick()
@@ -113,6 +122,7 @@ private class UiActions : Actions {
     var starts = 0
     var retries = 0
     var selectedProfile = ""
+    var chosenHint: SpeechHint? = null
     var played = -1L
     var renamed: Pair<String, String>? = null
     var corrected: Fact? = null
@@ -121,6 +131,7 @@ private class UiActions : Actions {
     override fun record(title: String?) { starts++ }
     override fun retry() { retries++ }
     override fun profile(value: String) { selectedProfile = value }
+    override fun hint(value: SpeechHint) { chosenHint = value }
     override fun play(turnId: Long) { played = turnId }
     override fun playAll() { played = 0L }
     override fun rename(speaker: String, name: String) { renamed = speaker to name }

@@ -48,7 +48,10 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
     private suspend fun evidenceByFact(id: String) =
         dao.links(id).groupBy({ it.factId }, { it.turnId })
 
-    override suspend fun result(id: String, turns: List<Turn>, facts: List<Fact>) {
+    override suspend fun result(
+        id: String, turns: List<Turn>, facts: List<Fact>, finalState: Meeting?
+    ) {
+        require(finalState == null || finalState.id == id)
         val byId = turns.associateBy { it.id }
         require(byId.size == turns.size) { "Duplicate transcript ID" }
         require(facts.all { fact ->
@@ -90,7 +93,7 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
                     old != null && old.edited && unique && candidate.evidence.all {
                         byId.getValue(it).sameSource(original[it])
                     } -> old.copy(id = candidate.id, position = position)
-                    sameEvidence.any { it.edited } && (!unique || old?.edited == true) ->
+                    sameEvidence.any { it.edited } && (!unique || old.edited) ->
                         FactRow.from(id, position, candidate.copy(review = true), false)
                     else -> FactRow.from(id, position, candidate, false)
                 }
@@ -98,6 +101,8 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
 
             // Shared transaction: a failed replacement rolls back the old transcript,
             // notes, citations and speaker mapping together.
+            // The profile is evidence about the same run. Commit it with the citations.
+            if (finalState != null) dao.save(SessionRow(finalState))
             dao.clearFacts(id)
             dao.clearTurns(id)
             dao.insertTurns(turns.map { TurnRow(id, it) })

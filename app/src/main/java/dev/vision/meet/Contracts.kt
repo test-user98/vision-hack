@@ -17,6 +17,26 @@ data class Fact(
     val owner: String? = null, val due: String? = null, val review: Boolean = false
 )
 
+enum class SpeechHint(val code: String) {
+    MIXED("auto"), ENGLISH("en"), HINDI("hi");
+
+    companion object {
+        fun parse(code: String?) = entries.firstOrNull { it.code == code } ?: MIXED
+    }
+}
+
+/** A run is immutable once capture starts. Older profile keys imply automatic language. */
+internal data class RunProfile(val preset: String, val hint: SpeechHint) {
+    val key get() = if (hint == SpeechHint.MIXED) preset else "$preset/${hint.code}"
+
+    companion object {
+        fun parse(key: String) = RunProfile(
+            key.substringBefore('/').takeIf { it in setOf("balanced", "fast", "cpu") } ?: "balanced",
+            SpeechHint.parse(key.substringAfter('/', "")),
+        )
+    }
+}
+
 enum class Stage { RECORDING, PROCESSING, READY, PARTIAL, INTERRUPTED }
 data class Meeting(
     val id: String, val title: String, val startedAt: Long, val durationMs: Long = 0,
@@ -59,7 +79,7 @@ interface MeetingStore {
     suspend fun recent(): List<Meeting>
     suspend fun get(id: String): Detail?
     suspend fun append(id: String, turn: Turn)
-    suspend fun result(id: String, turns: List<Turn>, facts: List<Fact>)
+    suspend fun result(id: String, turns: List<Turn>, facts: List<Fact>, finalState: Meeting? = null)
     suspend fun reject(id: String, fact: Fact)
     suspend fun correct(id: String, fact: Fact)
     suspend fun rename(id: String, speaker: String, name: String)
@@ -74,7 +94,7 @@ data class Screen(
     val partial: String = "", val level: Float = 0f, val status: String? = null,
     val models: Map<String, Boolean> = emptyMap(), val profile: String = "balanced",
     val playingTurn: Long? = null, val diagnostics: List<String> = emptyList(), val busy: Boolean = false,
-    val fastInstalled: Boolean = false
+    val fastInstalled: Boolean = false, val speechHint: SpeechHint = SpeechHint.MIXED
 )
 interface Actions {
     fun record(title: String? = null)
@@ -90,5 +110,6 @@ interface Actions {
     fun correct(fact: Fact)
     fun delete()
     fun profile(value: String)
+    fun hint(value: SpeechHint)
     fun dismiss()
 }

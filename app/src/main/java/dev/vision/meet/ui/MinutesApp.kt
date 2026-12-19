@@ -2,6 +2,7 @@ package dev.vision.meet.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -29,6 +30,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -38,8 +40,15 @@ import dev.vision.meet.Event
 import dev.vision.meet.Meeting
 import dev.vision.meet.Screen
 import dev.vision.meet.Stage
+import dev.vision.meet.SpeechHint
 import kotlin.math.exp
 import kotlin.math.sin
+
+internal val SpeechHint.label: String get() = when (this) {
+    SpeechHint.MIXED -> "Auto"
+    SpeechHint.ENGLISH -> "English"
+    SpeechHint.HINDI -> "Hindi"
+}
 
 @Composable
 fun MinutesApp(state: Screen, actions: Actions) {
@@ -104,6 +113,9 @@ private fun Library(state: Screen, actions: Actions) {
                         Text("ON THIS PHONE", style = Label, color = Dew)
                     }
                     Text("New meeting", style = Title, color = Color.White)
+                    if (state.speechHint != SpeechHint.MIXED) {
+                        Text("Speech hint · " + state.speechHint.label, style = Small, color = Dew)
+                    }
                     Text("Make sure everyone agrees to be recorded.",
                         style = Small, color = Color(0xFFD0E8DD))
                     Action(
@@ -244,6 +256,19 @@ private fun DeviceDialog(state: Screen, actions: Actions, close: () -> Unit) {
                         }
                     }
                 }
+                HorizontalDivider()
+                Text("SPEECH LANGUAGE", style = Label)
+                Row(Modifier.testTag("speech-hints").horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SpeechHint.entries.forEach { hint ->
+                        FilterChip(
+                            selected = state.speechHint == hint,
+                            onClick = { actions.hint(hint) },
+                            enabled = !state.busy,
+                            label = { Text(hint.label) },
+                        )
+                    }
+                }
+                Text("Keep Auto for Hinglish. Choose a language for a meeting spoken in one language.", style = Small)
                 Text("Changes apply to the next recording or retry.", style = Small)
                 if (state.fastInstalled) Text("Standard captions use 560 ms windows. The 160 ms option uses GPU notes with CPU fallback.", style = Small)
                 if (state.diagnostics.isNotEmpty()) {

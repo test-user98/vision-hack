@@ -28,6 +28,7 @@ internal class Controller(private val context: Context, internal val store: Meet
     private val mutable = MutableStateFlow(Screen(busy = true))
     val state = mutable.asStateFlow()
     private val screen get() = state.value
+    private val selectedRun get() = RunProfile(screen.profile, screen.speechHint).key
     private val player: Player = PcmPlayer { message -> scope.launch { notice(message) } }
     private var playVersion = 0L
     private var calendarJob: Job? = null
@@ -76,7 +77,8 @@ internal class Controller(private val context: Context, internal val store: Meet
             else -> "balanced"
         }
         if (selected == "fast") readiness["Live transcription"] = true
-        change { it.copy(models = readiness, fastInstalled = fast, profile = selected) }
+        val hint = SpeechHint.parse(prefs.getString("speechHint", null))
+        change { it.copy(models = readiness, fastInstalled = fast, profile = selected, speechHint = hint) }
     }
 
     override fun calendar() {
@@ -106,12 +108,18 @@ internal class Controller(private val context: Context, internal val store: Meet
         scope.launch { refreshModels() }
     }
 
+    override fun hint(value: SpeechHint) {
+        if (screen.busy || screen.current != null) return
+        prefs.edit().putString("speechHint", value.code).apply()
+        change { it.copy(speechHint = value) }
+    }
+
     override fun record(title: String?) {
         if (screen.current != null || screen.busy) return
         val now = System.currentTimeMillis()
         val name = title?.trim()?.take(160)?.takeIf(String::isNotEmpty)
             ?: SimpleDateFormat("'Meeting' · d MMM, h:mm a", Locale.ENGLISH).format(Date(now))
-        val meeting = Meeting(UUID.randomUUID().toString(), name, now, profile = screen.profile)
+        val meeting = Meeting(UUID.randomUUID().toString(), name, now, profile = selectedRun)
         change { it.copy(current = Detail(meeting, emptyList(), emptyList()), busy = true,
             status = null, diagnostics = emptyList(), partial = "", level = 0f) }
         try {
@@ -166,13 +174,13 @@ internal class Controller(private val context: Context, internal val store: Meet
         if (screen.busy) return
         stopPlayback()
         change { it.copy(current = null, partial = "", diagnostics = emptyList(), status = null) }
-        scope.launch { refreshModels() }
+        calendar()
     }
 
     override fun retry() = command {
         val current = screen.current ?: return@command
         stopPlayback()
-        val selected = current.meeting.copy(profile = screen.profile, stage = Stage.PROCESSING,
+        val selected = current.meeting.copy(profile = selectedRun, stage = Stage.PROCESSING,
             message = "Reading the saved audio…")
         change { it.copy(current = current.copy(meeting = selected)) }
         MeetingRun(context, this).process(selected, previous = current)

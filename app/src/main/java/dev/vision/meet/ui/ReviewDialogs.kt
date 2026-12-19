@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.dp
 import dev.vision.meet.Fact
 import dev.vision.meet.FactType
 import dev.vision.meet.Meeting
+import dev.vision.meet.RunProfile
 
 @Composable
 internal fun EditFact(
@@ -135,7 +136,9 @@ internal fun Diagnostics(meeting: Meeting, events: List<String>, close: () -> Un
         title = { Text("Meeting diagnostics", style = Subheading) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Profile · " + meeting.profile, style = Small)
+                val run = RunProfile.parse(meeting.profile)
+                Text("Profile · " + run.preset, style = Small)
+                Text("Speech hint · " + run.hint.label, style = Small)
                 Text("Status · " + meeting.stage.name.lowercase(), style = Small)
                 HorizontalDivider()
                 if (events.isEmpty()) Text("No diagnostic events available.", style = Small)

@@ -8,6 +8,7 @@ import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import dev.vision.meet.SpeechEngine
+import dev.vision.meet.SpeechHint
 import dev.vision.meet.StreamingSpeech
 import dev.vision.meet.Turn
 import java.io.File
@@ -15,7 +16,9 @@ import java.io.File
 private const val RATE = 16_000
 private const val LEAD_MS = 240L
 
-class SherpaSpeech(root: File, fast: Boolean = false) : SpeechEngine {
+class SherpaSpeech(
+    root: File, fast: Boolean = false, private val hint: SpeechHint = SpeechHint.MIXED
+) : SpeechEngine {
     // A profile pins the encoder, its byte length and the sample-clock advance
     // together. Both exports share the original decoder, joiner and vocabulary.
     private val stepMs = if (fast) 160L else 560L
@@ -50,7 +53,7 @@ class SherpaSpeech(root: File, fast: Boolean = false) : SpeechEngine {
         try {
             val stream = recognizer.createStream()
             try {
-                stream.setOption("language", "auto")
+                stream.setOption("language", hint.code)
                 // Retain acoustic context across boundaries in continuous speech.
                 stream.setOption("keep_encoder_states", "1")
                 stream.acceptWaveform(FloatArray((LEAD_MS * RATE / 1000).toInt()), RATE)

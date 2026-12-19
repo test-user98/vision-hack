@@ -54,9 +54,10 @@ internal class Models(
     companion object {
         fun create(context: Context, profile: String, log: (String) -> Unit = {}): Models {
             val root = File(context.noBackupFilesDir, "models")
+            val run = RunProfile.parse(profile)
             return Models(
-                SherpaSpeech(root, fast = profile == "fast"), SherpaSpeakers(root),
-                LocalNotes(context, root, preferGpu = profile != "cpu", onEvent = log)
+                SherpaSpeech(root, fast = run.preset == "fast", hint = run.hint), SherpaSpeakers(root),
+                LocalNotes(context, root, preferGpu = run.preset != "cpu", onEvent = log)
             )
         }
     }

@@ -14,6 +14,10 @@ Requirements include an ARM64 Android 12+ phone, a USB data cable, Python 3.9+, 
 
 For a repeat build run `python3 tools/deploy.py`. Do not uninstall to update. Uninstalling or clearing storage destroys recordings and model packs. The GitHub debug APK alone does not contain weights. Installing a differently signed APK over an existing build is intentionally unsupported.
 
+## Language and model settings
+
+Tap the tuning icon on Home. Leave the language on **Auto** for Hinglish. For a single-language meeting, choose **English** or **Hindi**. A hint can change the script and cause omissions in the other language. It applies only to future recordings and retries. The raw recording stays unchanged. To fix a wrong hint, return to Home, change it, reopen the meeting, then choose **Regenerate notes** in the meeting menu. Check the language used for a saved result under **Diagnostics**.
+
 ## Optional speech comparison
 
 The default streaming encoder uses a 560 ms window. To compare the 160 ms encoder on the same recording, run `python3 tools/speech_models.py --models-only --fast`, then `python3 tools/deploy.py --fast`. This requires another 658 MB on each device. Choose the 160 ms option under **On this phone**, then retry a saved meeting or start a new one. The processing profile stays fixed during capture. The window size is not the measured end-to-end caption latency.

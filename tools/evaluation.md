@@ -49,9 +49,16 @@ The first command checks container structure, duration, clipping candidates and 
 | --- | --- |
 | First partial | Time from the start of a paced clip to the first provisional text, including any leading silence and model load. This cannot measure word accuracy or display latency. |
 | After stop | On a paced run, time from the end of file delivery to the end of the pipeline. Fast replay includes processing the entire recording. Neither includes rendering the notes screen. |
-| PSS | Sampled proportional set size of the instrumentation process. Live capture uses an additional Android process. Sampling may miss short peaks. |
+| PSS | Final, arithmetic mean and peak proportional set size of the instrumentation process in KiB. The mean uses half-second samples plus the final reading. Live capture uses an additional Android process. Sampling may miss short peaks. |
 | Speakers and overlaps | Counts only. Compare against a reference before reporting speaker accuracy. |
 | Missing evidence | A structural check that all cited turn IDs exist. A true statement still requires listening to those intervals. |
 | Validation failures | Counts model outputs that needed rejection or review. A low count alone cannot establish quality. |
 
 A result with no runtime failure is a smoke test. A live, unplugged, independently scored meeting is the acceptance test.
+
+
+## Development benchmark on 19 December 2026
+
+A disposable Mac CPU harness used the verified 560 ms INT8 recogniser weights with three CPU threads, an approximate standalone NeMo feature path, automatic language and endpoint resets. It processed five WAV inputs totalling 1,080 seconds in 80.26 seconds. Model load took about 0.58 seconds separately. The 300-second input took 21.99 seconds. Median per-chunk compute time was 40.73 ms and p95 was 43.20 ms. Peak process RSS was 1,022 MiB, including full-file test buffers. These figures exclude microphone capture, UI, speaker labelling and note generation. The Mac harness remains local. It provides a throughput check only.
+
+The two-minute bilingual input produced only Devanagari text tokens in automatic mode. With an English hint the number of windows emitting text fell from 178 to 119. Use Auto for mixed speech and check task names, numbers and dates against playback. No ground-truth transcripts were supplied for these files, so there is no measured word error rate or speaker accuracy here. Test the production path on the phone before making performance claims.
