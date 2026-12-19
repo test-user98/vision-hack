@@ -11,7 +11,7 @@ internal object Grounding {
         RegexOption.IGNORE_CASE,
     )
     private val refusal = Regex(
-        """\b(?:cannot|can['’]t|won['’]t|will (?:not|never)|shall not|declined|refused)\b|nahi+n? (?:kar|bhej)|नहीं (?:कर|भेज|बना)""",
+        """\b(?:cannot|can['’]t|won['’]t|will (?:not|never)|shall not|declined|refused)\b|(?:nahi+n?|nhi|नहीं|नही) (?:kar|bhej|कर|भेज|बना)""",
         RegexOption.IGNORE_CASE,
     )
     private val deniedAgreement = Regex(
@@ -22,11 +22,17 @@ internal object Grounding {
         """\b(?:decided|agreed|decision is)\s+(?:not to|against|to not)\b""", RegexOption.IGNORE_CASE,
     )
     private val negativeClaim = Regex("""\b(?:not|against|no|avoid|never)\b""", RegexOption.IGNORE_CASE)
+    private val increase = Regex("""\b(?:increas(?:e[sd]?|ing)|rais(?:e[sd]?|ing)|hike[sd]?)\b""")
+    private val decrease = Regex("""\b(?:decreas(?:e[sd]?|ing)|reduc(?:e[sd]?|ing)|lower(?:s|ed|ing)?|cut(?:s|ting)?)\b""")
     private val conditional = Regex("""\b(?:if|unless|provided that|subject to|only when|agar)\b|अगर|यदि""",
         RegexOption.IGNORE_CASE)
     private val undertaking = Regex("""\b(?:will|shall|must|should)\b|['’]ll\b""", RegexOption.IGNORE_CASE)
+    private val combinedActors = Regex(
+        """\b(?:and|or|ya|aur|या|और)\s+[\p{L}\p{M}]+\s+(?:will|shall|must|should)\b""", RegexOption.IGNORE_CASE,
+    )
     private val firstPerson = Regex(
-        """\bi(?:['’]ll| will| am going to| can take| shall)\b|\bmai[n]?\b|मैं|(?:कर|भेज|बना|ले) (?:दूंगा|दूँगा|दूँगी|दूंगी|लूंगा|लूँगा)""",
+        """\bi(?:['’]ll| will| am going to| can take| shall)\b|मैं|(?:कर|भेज|बना|ले) (?:दूंगा|दूँगा|दूँगी|दूंगी|लूंगा|लूँगा)""" +
+            """|^\s*main? .+ (?:bhej|kar)(?: d(?:u|oo)ng[ai]|ung[ai])\b""",
         RegexOption.IGNORE_CASE,
     )
     private val tentative = Regex(
@@ -82,13 +88,31 @@ internal object Grounding {
         """^(?:[\p{L}]+(?:\s+[\p{Lu}][\p{L}]*)?\s+(?:is\s+|has\s+)?to\s+[\p{L}])|\b(?:assigned to|responsible for|tasked with)\b""",
     )
 
+    private val hypothetical = Regex(
+        """\b(?:may|would|possibly|potentially|likely|probably|unlikely|expect(?:ed)?|forecast|predict(?:ed)?|suppose)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** A legacy topic must still qualify as confirmed under the same checks as a new point. */
+    fun supportsTopic(text: String, source: List<Turn>, timeline: List<Turn> = emptyList()): Boolean {
+        val fact = validate(0, FactType.POINT, text, source, null, null, null, null) ?: return false
+        return !fact.review && (timeline.isEmpty() || SummaryCoverage(timeline).supported(fact, source))
+    }
+
+    private fun negative(s: String) = negativeClaim.containsMatchIn(s) || refusal.containsMatchIn(s) ||
+        deniedAgreement.containsMatchIn(s) || summaryNegation.containsMatchIn(s)
+
+    private fun topicEvidence(text: String, source: List<Turn>): Boolean {
+        if (source.isEmpty() || source.any { withdrawn(it.text) }) return false
+        val negated = negative(text)
+        return TopicEvidence.matches(text, source) { negative(it) == negated } &&
+            consistentPoint(text, source, emptyList())
+    }
+
     fun consistentPoint(text: String, source: List<Turn>, replies: List<Turn>): Boolean {
         // The topic channel must not bypass owner or correction checks for commitments.
         if (undertaking.containsMatchIn(text) || assignment.containsMatchIn(text)) return false
-        fun negative(s: String) = negativeClaim.containsMatchIn(s) || refusal.containsMatchIn(s) ||
-            deniedAgreement.containsMatchIn(s) || summaryNegation.containsMatchIn(s)
         val negated = negative(text)
-        if (source.any { negative(it.text) != negated }) return false
         // Suppress a superseded topic when an adjacent reply contradicts the same subject.
         fun subject(line: String) = english.findAll(line.lowercase()).map { it.value }
             .filterNot { it in stopWords || it == "not" || it == "did" }.toSet()
@@ -124,6 +148,7 @@ internal object Grounding {
         old: Fact?,
         following: Turn?,
     ): Fact? {
+        if (type == FactType.POINT && !topicEvidence(text, source)) return null
         val latest = source.last().text
         if (type == FactType.DECISION && source.any { deniedAgreement.containsMatchIn(it.text) }) return null
         if (source.any { negativeDecision.containsMatchIn(it.text) } && !negativeClaim.containsMatchIn(text)) return null
@@ -139,6 +164,13 @@ internal object Grounding {
 
         val transcript = normalise(source.joinToString(" ") { it.text })
         val claim = normalise(text)
+        // Two matching nouns must never make the opposite instruction look verified.
+        if (type != FactType.POINT) {
+            val up = increase.containsMatchIn(transcript)
+            val down = decrease.containsMatchIn(transcript)
+            if ((up && !down && decrease.containsMatchIn(claim)) ||
+                (down && !up && increase.containsMatchIn(claim))) return null
+        }
         val support = transcript + " " + normalise(old?.text.orEmpty())
         val numbers = number.findAll(support).map { it.value }.toSet()
         if (number.findAll(claim).any { it.value !in numbers }) return null
@@ -153,11 +185,12 @@ internal object Grounding {
         val matched = matchesIn(support)
         val linked = matched > 0
         // Pure Hindi may have no shared English words. Keep that translation for human review.
-        if (!linked && support.none { it in '\u0900'..'\u097f' }) return null
+        if (type != FactType.POINT && !linked && support.none { it in '\u0900'..'\u097f' }) return null
 
-        var review = !linked || matched * 3 < anchors.size * 2 || source.any { it.overlap } || old?.review == true
+        val weak = if (type == FactType.POINT) !linked else !linked || matched * 3 < anchors.size * 2
+        var review = weak || source.any { it.overlap } || old?.review == true
         if (type == FactType.POINT && source.any {
-                tentative.containsMatchIn(it.text) || refusal.containsMatchIn(it.text) ||
+                tentative.containsMatchIn(it.text) || hypothetical.containsMatchIn(it.text) || refusal.containsMatchIn(it.text) ||
                     deniedAgreement.containsMatchIn(it.text) || '?' in it.text
             }) review = true
         if (type == FactType.DECISION && source.none { agreed.containsMatchIn(it.text) }) review = true
@@ -172,7 +205,9 @@ internal object Grounding {
 
         // A date in a condition can refer to the condition itself. Two promises in
         // one recognition turn can have different owners. Let the listener resolve both.
-        if (dependsOnCondition || source.any { undertaking.findAll(it.text).take(2).count() > 1 }) {
+        if (dependsOnCondition || source.any {
+                undertaking.findAll(it.text).take(2).count() > 1 || combinedActors.containsMatchIn(it.text)
+            }) {
             return Fact(id, type, text, refs, review = true)
         }
 
@@ -185,7 +220,12 @@ internal object Grounding {
         // Preserve its details for review unless the new rows restate the work.
         if (relevant.isEmpty() && old != null) return old.copy(evidence = refs, review = true)
         if (relevant.isEmpty()) review = true
-        val first = relevant.filter { firstPerson.containsMatchIn(it.text) && !refusal.containsMatchIn(it.text) }
+        // A broad citation may contain two complete promises for the same work. Do not join
+        // the first person's name to the second person's deadline, even when both words occur.
+        val promises = relevant.filter { firstPerson.containsMatchIn(it.text) || actionCue.containsMatchIn(it.text) }
+        if (promises.size > 1) return Fact(id, type, text, refs, review = true)
+        val supporting = promises.ifEmpty { relevant }
+        val first = supporting.filter { firstPerson.containsMatchIn(it.text) && !refusal.containsMatchIn(it.text) }
         val speakers = first.map { it.speaker }.distinct()
         val speaker = speakers.singleOrNull()?.takeIf { first.none { t -> t.overlap } }
         val ownerId = proposedOwner?.let { singleId.matchEntire(it)?.groupValues?.get(1) }
@@ -195,8 +235,10 @@ internal object Grounding {
                 speaker != null && (ownerId == null || ownerId.equals(speaker, true)) -> "Speaker $speaker"
                 else -> { review = true; null }
             }
+            // A name after an "I will" promise can be the recipient. No verified speaker-name map here.
+            first.isNotEmpty() -> { review = true; null }
             proposedOwner == old?.owner -> proposedOwner
-            proposedOwner.length <= 60 && supportedName(proposedOwner, relevant) -> proposedOwner
+            proposedOwner.length <= 60 && supportedName(proposedOwner, supporting) -> proposedOwner
             else -> { review = true; null }
         }
         // The generator may only cite the promise, missing a speaker's immediate correction.
@@ -211,9 +253,9 @@ internal object Grounding {
             return words.startsWith("$oldDay ") && revision.matches(words.removePrefix("$oldDay "))
         }
         val dates = source.filterIndexed { i, t ->
-            t in relevant || (i > 0 && source[i - 1] in relevant && revises(source[i - 1], t))
+            t in supporting || (i > 0 && source[i - 1] in supporting && revises(source[i - 1], t))
         }
-        val correction = following?.takeIf { source.last() in relevant && revises(source.last(), it) }
+        val correction = following?.takeIf { source.last() in supporting && revises(source.last(), it) }
         val date = proposedDue?.let { normalise(it).replace(Regex(""" (?:को|तक|ko|tak)$"""), "") }
         val due = when {
             date == null -> null

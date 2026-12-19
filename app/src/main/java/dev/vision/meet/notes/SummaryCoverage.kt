@@ -17,20 +17,7 @@ internal class SummaryCoverage(turns: List<Turn>) {
     private var gapSize = 0
 
     private val token = Regex("[a-z]+|[0-9]+")
-    private val unfinished = Regex("""(?:…|\.{2,}|[,;:/&–—-])$""")
-    private val hanging = setOf(
-        "a", "an", "the", "of", "in", "on", "by", "for", "from", "to", "and", "or", "but", "with",
-        "is", "are", "was", "were", "be", "will", "would", "could", "should", "that", "because",
-    )
-    private val filler = hanging + setOf("team", "discussion", "discussed", "covered", "meeting", "we")
-
-    // Apply to POINT only. Short commitments such as "Call Jo" have separate validation.
-    fun complete(text: String?): Boolean {
-        if (text == null || text.length !in 5..240 || unfinished.containsMatchIn(text) ||
-            text.any { it in '\u0900'..'\u097f' }) return false
-        val words = token.findAll(text.lowercase()).map { it.value }.toList()
-        return words.size >= 2 && words.last() !in hanging && words.any { it !in filler }
-    }
+    private val filler = TopicEvidence.hanging + setOf("team", "discussion", "discussed", "covered", "meeting", "we")
 
     private fun terms(text: String) =
         token.findAll(text.lowercase()).map { it.value }.filterNot { it in filler }.toSet()
@@ -38,6 +25,7 @@ internal class SummaryCoverage(turns: List<Turn>) {
     // Unlike editable actions, points have no "replaces" handle in later prompts. Check the
     // complete timeline on both passes, even when the boundary splits a correction from its source.
     fun supported(point: Fact, source: List<Turn>): Boolean {
+        if (source.isEmpty() || source.any { it.id !in positions }) return false
         val start = positions.getValue(source.first().id)
         if (withdrawals.any { i ->
                 i >= start && Grounding.withdrawsClaim(ordered[i].text, point.text, immediate = i == start + 1)
@@ -46,14 +34,21 @@ internal class SummaryCoverage(turns: List<Turn>) {
         return Grounding.consistentPoint(point.text, source, replies)
     }
 
-    fun accept(point: Fact): Boolean {
-        if (points.size >= 3) return false
+    fun accept(point: Fact, facts: MutableList<Fact>): Boolean {
         val words = terms(point.text)
-        if (points.any {
-                val prior = terms(it.text)
-                prior == words || (prior.intersect(words).size * 5 >= maxOf(prior.size, words.size) * 4 &&
-                    prior.filter { it.first().isDigit() }.toSet() == words.filter { it.first().isDigit() }.toSet())
-            }) return false
+        val duplicate = points.firstOrNull {
+            val prior = terms(it.text)
+            prior == words || (prior.intersect(words).size * 5 >= maxOf(prior.size, words.size) * 4 &&
+                prior.filter { it.first().isDigit() }.toSet() == words.filter { it.first().isDigit() }.toSet())
+        }
+        // Keep the three-point budget. Never let an early tentative item hide stronger evidence,
+        // and never relabel a tentative item as verified. The replacement has its own citations.
+        val replace = duplicate ?: if (points.size >= 3) points.lastOrNull { it.review } ?: return false else null
+        if (replace != null) {
+            if (point.review || !replace.review) return false
+            points.remove(replace)
+            facts.remove(replace)
+        }
         points += point
         return true
     }

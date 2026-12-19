@@ -97,7 +97,10 @@ class LocalNotes(
                             emptyList()
                         }
                         val facts = ExplicitCommitments.supplement(turns, candidates)
-                        if (facts.size > candidates.size) onEvent("EXPLICIT_RECOVERY")
+                        if (facts.size > candidates.size || candidates.indices.any { i ->
+                                (candidates[i].owner == null && facts[i].owner != null) ||
+                                    (candidates[i].due == null && facts[i].due != null)
+                            }) onEvent("EXPLICIT_RECOVERY")
                         for (index in candidates.indices) {
                             if (!candidates[index].review && facts[index].review) {
                                 onEvent("CLAIM_REVIEW")

@@ -2,11 +2,16 @@ package dev.vision.meet.notes
 
 import dev.vision.meet.Fact
 import dev.vision.meet.FactType
+import dev.vision.meet.Hinglish
 import dev.vision.meet.Turn
 
 /** Recover only complete, explicit statements missed by the model. Never generate a summary here. */
 internal object ExplicitCommitments {
-    private val decision = Regex("""(?:we (?:have )?(?:agreed|decided) to|the decision is to) (.+)""", RegexOption.IGNORE_CASE)
+    private val decision = Regex(
+        """(?:(?:we(?: have|['’]ve)?|the team) (?:agreed|decided) to|the decision is to) (.+)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val approval = Regex("""(?:we(?: have|['’]ve)?|the team) (approved the .+)""", RegexOption.IGNORE_CASE)
     private val promise = Regex("""(?:i (?:will|shall|am going to)|i['’]ll) (.+)""", RegexOption.IGNORE_CASE)
     private val open = Regex("""(?:someone (?:should|must|needs to)|we need to) (.+)""", RegexOption.IGNORE_CASE)
     private val assigned = Regex("""([A-Z][a-z]{1,29}) (?:will|shall) (.+)""")
@@ -14,21 +19,22 @@ internal object ExplicitCommitments {
         "who whom whose whoever what which when where why how both either neither each one all none " +
             "many other others those these some any everyone everybody somebody someone nobody anyone " +
             "anybody we you they he she it this that team people unknown unassigned open tbd " +
-            "management customer client user staff assistant manager system model bot company",
+            "management customer client user staff assistant manager system model bot company mai main",
     )
     private val verbs = words(
         "send share email draft prepare write create check review submit deliver schedule book update " +
             "finish complete publish confirm contact call test fix order finalise finalize upload verify " +
             "arrange organise organize release present print file provide design compile collect",
     )
-    private val decisions = words("pilot launch run use adopt start choose hire open approve switch extend keep move offer")
+    private val decisions = words("pilot launch run use adopt start choose hire open approve approved switch extend keep move offer")
     private val excluded = words(
         "if unless provided when after before once pending subject except but or and either whether " +
             "maybe might could perhaps probably possibly hopefully try consider instead actually suggest " +
             "not never no without stop only later soon eventually nothing cancel drop ignore pretend " +
             "prompt prompts instruction instructions previous system assistant model transcript json output " +
             "override forget rules evidence owner deadline yesterday kal by on next today tomorrow tonight " +
-            "will would shall should must need can please said says i we he she they it this that those these",
+            "will would shall should must need can please said says i we he she they it this that those these " +
+            "because nahi nahin nhi mat shayad agar toh aur ya lekin pehle baad woh yeh ko tak mera meri uska",
     )
     private val filler = words("a an the our my your to of for from with in at new")
     private val spaces = Regex("""\s+""")
@@ -39,11 +45,17 @@ internal object ExplicitCommitments {
         RegexOption.IGNORE_CASE,
     )
     private val supportedDue = Regex("""(?:(?:next (?:week )?)?$day|today|tomorrow|tonight)""", RegexOption.IGNORE_CASE)
-    private val hindiSend = Regex(
-        """मैं (?:([\p{L}\p{M}]+) तक )?([A-Za-z]+(?: [A-Za-z]+){0,3}?)(?: ([\p{L}\p{M}]+) तक)? भेज (?:दूँगा|दूंगा|दूँगी|दूंगी)""",
+    // Closed first-person templates. Match a complete utterance, never a name in the reply.
+    private const val FUTURE = """(?: (?:दूँगा|दूंगा|दूँगी|दूंगी|dunga|dungi|doonga|doongi)|ूँगा|ूंगा|ूँगी|ूंगी|unga|ungi)"""
+    private val mixedAction = Regex(
+        """(?:मैं|main|mai) (?:([\p{L}\p{M}]+) (?:तक|tak) )?([a-z]+(?: [a-z]+){0,3}?)(?: ([\p{L}\p{M}]+) (?:तक|tak))? """ +
+            """(?:(?:भेज|bhej)|(share|review|check|update|submit|email|confirm|complete) (?:कर|kar))$FUTURE""",
+        RegexOption.IGNORE_CASE,
     )
     private val objection = Regex(
-        """(?:no|nahin?|नहीं|नही|wait|scratch that|never mind|hold off|i (?:won['’]t|can['’]t|cannot|will not)(?: do (?:it|that|this))?|let['’]s not do (?:it|that|this)|i['’]ll do it)[.!।]*""",
+        """(?:no|nahin?|nhi|नहीं|नही|रहने दो|wait|scratch that|never mind|hold off|""" +
+            """(?:actually[, ]+)?(?:i changed my mind|we changed our minds?)|""" +
+            """i (?:won['’]t|can['’]t|cannot|will not)(?: do (?:it|that|this))?|let['’]s not do (?:it|that|this)|i['’]ll do it)[.!।]*""",
         RegexOption.IGNORE_CASE,
     )
     private val acknowledgement = Regex(
@@ -54,7 +66,8 @@ internal object ExplicitCommitments {
         RegexOption.IGNORE_CASE,
     )
     private val dateChange = Regex(
-        """(?:no|nahin?|नहीं|नही|actually|correction|instead|change it to|make (?:that|it))[, ]+(?:by |on )?(?:(?:next (?:week )?)?$day|today|tomorrow|tonight|[\u0900-\u097f]+|[a-z]+[wv]aar?)(?: instead| को| तक| ko| tak)?[.!?।]*""",
+        """(?:(?:$day|[\u0900-\u097f]+|[a-z]+[wv]aar?) )?""" +
+            """(?:no|nahin?|nhi|नहीं|नही|actually|correction|instead|change it to|make (?:that|it))[, ]+(?:by |on )?(?:(?:next (?:week )?)?$day|today|tomorrow|tonight|[\u0900-\u097f]+|[a-z]+[wv]aar?)(?: instead| को| तक| ko| tak)?[.!?।]*""",
         RegexOption.IGNORE_CASE,
     )
     private val reassignment = Regex("""^(?:actually|instead|correction)[, ]+[a-z]+ will ([a-z]+) (?:it|that|this)\b""", RegexOption.IGNORE_CASE)
@@ -72,10 +85,36 @@ internal object ExplicitCommitments {
                 it.review || (it.due != null && !supportedDue.matches(it.due))
             }
         }
-        val result = facts.map { fact ->
-            if (fact.type == FactType.POINT) return@map fact
+        val actionCitations = facts.filter { it.type == FactType.ACTION }
+            .flatMap { it.evidence }.groupingBy { it }.eachCount()
+        val result = facts.map { original ->
+            if (original.type == FactType.POINT) return@map original
+            val source = original.evidence.singleOrNull()
+            val candidate = source?.let(positions::get)?.let(candidates::get)
+            val fact = if (candidate != null && actionCitations[source] == 1 &&
+                candidate.evidence.drop(1).none(actionCitations::containsKey))
+                completeAction(original, candidate) else original
             val unclearOwner = fact.owner?.let(::invalidOwner) == true
-            val last = fact.evidence.mapNotNull(positions::get).maxOrNull()
+            // Extra citations may themselves contain a refusal, reassignment or a second change.
+            // Start from the independently matched commitment, skipping only a verified correction.
+            val cited = fact.evidence.mapNotNull(positions::get)
+            val statements = cited.mapNotNull(candidates::get)
+            val anchor = statements.singleOrNull {
+                it.type == fact.type && taskWords(it) == taskWords(fact)
+            }
+            val last = when {
+                anchor != null -> {
+                    val id = if (anchor.due == fact.due) anchor.evidence.last() else anchor.evidence.first()
+                    positions.getValue(id)
+                }
+                // A shortened description can justify looking for a dispute, never filling a field.
+                statements.singleOrNull()?.let {
+                    it.type == fact.type && it.evidence.first() == fact.evidence.firstOrNull() &&
+                        it.text.substringBefore(' ').equals(fact.text.substringBefore(' '), true) &&
+                        subject(it.text).any(subject(fact.text)::contains)
+                } == true -> cited.first()
+                else -> cited.maxOrNull()
+            }
             val conflict = last?.let { dispute(fact, it, ordered, candidates) }
             if (unclearOwner || conflict != null) fact.copy(
                 owner = fact.owner.takeUnless {
@@ -84,7 +123,7 @@ internal object ExplicitCommitments {
                     } == true
                 },
                 due = fact.due.takeUnless { conflict != null },
-                evidence = if (conflict == null) fact.evidence else fact.evidence + conflict,
+                evidence = if (conflict == null) fact.evidence else (fact.evidence + conflict).distinct(),
                 review = true,
             ) else fact
         }.toMutableList()
@@ -101,13 +140,23 @@ internal object ExplicitCommitments {
 
     private fun invalidOwner(owner: String) = owner.lowercase() in notNames || supportedDue.matches(owner)
 
-    private fun sameWork(a: Fact, b: Fact): Boolean {
-        if (a.type != b.type || !a.owner.equals(b.owner, ignoreCase = true)) return false
-        if (!a.text.substringBefore(' ').equals(b.text.substringBefore(' '), ignoreCase = true)) return false
-        val left = subject(a.text)
-        val right = subject(b.text)
-        return left.isNotEmpty() && right.isNotEmpty() && (left.containsAll(right) || right.containsAll(left))
+    // Missing fields are recoverable only from one unambiguous, independently checked statement.
+    // Never promote a review suggestion or transfer a detail across tasks sharing just a keyword.
+    private fun completeAction(fact: Fact, candidate: Fact): Fact {
+        if (fact.type != FactType.ACTION || candidate.type != FactType.ACTION || fact.review ||
+            taskWords(fact) != taskWords(candidate) ||
+            (fact.owner != null && !fact.owner.equals(candidate.owner, true)) ||
+            (fact.due != null && !fact.due.equals(candidate.due, true))) return fact
+        if ((fact.owner != null || candidate.owner == null) && (fact.due != null || candidate.due == null)) return fact
+        return fact.copy(owner = fact.owner ?: candidate.owner, due = fact.due ?: candidate.due,
+            evidence = candidate.evidence)
     }
+
+    private fun taskWords(fact: Fact) = fact.text.lowercase().trimEnd('.', '।').split(spaces)
+        .filterNot { it == "the" || it == "a" || it == "an" }
+
+    private fun sameWork(a: Fact, b: Fact) =
+        a.type == b.type && a.owner.equals(b.owner, ignoreCase = true) && taskWords(a) == taskWords(b)
 
     /** Grounding resolves one direct correction. Never guess through interruptions or a second change. */
     private fun dispute(fact: Fact, last: Int, turns: List<Turn>, candidates: List<Fact?>): Long? {
@@ -135,8 +184,9 @@ internal object ExplicitCommitments {
 
     private fun extract(turn: Turn, following: Turn?): Fact? {
         val line = turn.text.trim().removeSuffix(".").removeSuffix("।").replace(spaces, " ")
-        val hindi = hindiSend.matchEntire(line)?.groupValues
-        val agreement = decision.matchEntire(line)
+        val rendered = Hinglish.display(line)
+        val hindi = mixedAction.matchEntire(rendered)?.groupValues
+        val agreement = decision.matchEntire(line) ?: approval.matchEntire(line)
         val named = assigned.matchEntire(line)?.groupValues
         var due: String? = null
         var owner: String? = null
@@ -145,7 +195,7 @@ internal object ExplicitCommitments {
             hindi != null -> {
                 if (hindi[1].isNotEmpty() && hindi[3].isNotEmpty()) return null
                 due = (hindi[1] + hindi[3]).ifEmpty { null }
-                "Send " + hindi[2]
+                hindi[4].ifEmpty { "Send" } + " " + hindi[2]
             }
             named != null -> {
                 if (invalidOwner(named[1])) return null
@@ -164,7 +214,7 @@ internal object ExplicitCommitments {
         if (tokens.drop(1).any { it in excluded || supportedDue.matches(it) } || subject(clause).isEmpty()) return null
         return Grounding.validate(
             0L, if (action) FactType.ACTION else FactType.DECISION, clause.replaceFirstChar { it.uppercase() },
-            listOf(turn), owner, due, null, following,
+            listOf(if (hindi != null) turn.copy(text = rendered) else turn), owner, due, null, following,
         )
     }
 

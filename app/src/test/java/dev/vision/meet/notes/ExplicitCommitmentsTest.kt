@@ -34,11 +34,11 @@ class ExplicitCommitmentsTest {
     @Test fun keepsModelFactsAndAddsOnlyMissingItemsWithFreshIds() {
         val accepted = listOf(
             Fact(27, FactType.ACTION, "Mail the quotation", listOf(7), "Speaker A", "Friday"),
-            Fact(4, FactType.ACTION, "Prepare expense report", listOf(1), "Neha", "Thursday"),
+            Fact(4, FactType.ACTION, "Prepare expense report", listOf(8), "Neha", "Thursday"),
         )
         val turns = listOf(
             turn(7, "I'll send the quote by Friday."),
-            turn(8, "Neha will prepare the report on Thursday."),
+            turn(8, "Neha will prepare the expense report on Thursday."),
             turn(9, "Vikram will verify the invoices by next Monday."),
         )
         val result = ExplicitCommitments.supplement(turns, accepted)
