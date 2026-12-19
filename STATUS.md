@@ -1,0 +1,27 @@
+# Minutes · current state
+
+## Resume
+
+Continue the Vision Hack build in the vision-hack checkout, branch main. Read the last decisions in [LOG.md](LOG.md). Verify original HEAD, remote and working files independently. The coordinator maintains snapshot history under ignored .local/changes.git while the sandbox restricts .git. A reviewed .local/minutes.bundle and .local/minutes.tip enable a guarded handoff through tools/publish.py.
+
+## Running now
+
+19 Dec 2026, 12:49 IST. Mac development setup started by the owner. The toolchain and the larger models are downloading. Check .local/speech-setup.log, .local/notes-setup.log and .tools/sdk. External PIDs are unavailable from the restricted shell. No user measurement is available from the phone yet.
+
+## Queued
+
+1. Verify Java, SDK, the seven model files and AAR. Android build and tests are required before deployment.
+2. Install privately via tools/deploy.py after authorising the connected phone. Rehearse cold restart, speaker overlap, review, replay and deletion offline.
+3. Confirm source publication and GitHub CI. Never force push. Follow [acceptance criteria](rollout.md) before calling the product ready.
+
+## Evidence
+
+Eight incremental source commits plus delivery docs. Five smaller model hashes verified. Samsung exposes MTP and an ADB interface. Independent reviews covered the adapters, coordinator, UX, Room and host utilities. 28 host tests passed, including mock deployment and isolated Git handoff. 44 JVM and 18 Android tests are written and awaiting a toolchain.
+
+## Blockers
+
+The shell denies external network downloads and writes to the original Git metadata. The connected GitHub integration has read-only access. The user has already started setup from the Mac.
+
+## Standing rules
+
+No outbound application network access. Keep raw recording, traces and edits on the phone. Evidence before acceptance. Preserve existing notes if processing fails. Keep scope, privacy and publication decisions with Jai.

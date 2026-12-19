@@ -1,0 +1,50 @@
+# Minutes
+
+Android meeting notes for an in-person conversation. Start manually or select an event from the phone's calendar. The microphone, transcript, speaker matching, notes and audio evidence stay on the device. The first target is a five-minute, three-person conversation on a Galaxy S25.
+
+## From a Mac to a phone
+
+Requirements include an ARM64 Android 12+ phone, a USB data cable, Python 3.9+, Homebrew, curl and unzip. Reserve several GB for the development toolchain and at least 2 GB on the phone. The first setup needs Internet on the **Mac**. Nothing from the meeting goes to a server.
+
+1. Enable Developer options and USB debugging, unlock the phone and connect USB. Keep the phone awake for the authorisation prompt.
+2. From this checkout run `./tools/setup-mac.sh && python3 tools/deploy.py`. Review the Android SDK licences. The setup uses OpenJDK 21, a private SDK under .tools, Gradle 8.13, and hash-checked Android and model files. For an existing compatible JDK, set JAVA_HOME. See .local/speech-setup.log and .local/notes-setup.log if downloads fail.
+3. The deploy step runs the JVM tests, builds the debug APK, checks package permissions and installs on one USB device. It checks model hashes on both ends. Changes reuse matching models. For multiple phones use `python3 tools/deploy.py --serial SERIAL`. An active Minutes service blocks replacement. The debug installer needs Android's run-as facility.
+4. Open the on-device model panel and verify that all three components are installed. Allow microphone access. Calendar and notifications are optional. Keep app notifications enabled for the lock-screen Stop control.
+5. Disconnect USB, turn off Wi-Fi and enable airplane mode. Force-stop, reopen and hold a fresh meeting. Use fictional details and obtain consent. Disable USB debugging after development.
+
+For a repeat build run `python3 tools/deploy.py`. Do not uninstall to update. Uninstalling or clearing storage destroys recordings and model packs. The GitHub debug APK alone does not contain weights. Installing a differently signed APK over an existing build is intentionally unsupported.
+
+## Product flow
+
+- Home lists recent meetings and locally available calendar occurrences. The next hour and current meetings are shown if calendar permission is granted. An invite helps with the title only. Minutes does not join calls, scrape attendees or write calendar entries.
+- Speak after the microphone starts. The meter reflects the actual input. Provisional words may change before a turn is saved. A pause or end of a calendar event does not stop recording. Tap Stop, including from the notification. A visible warning precedes the 30-minute capture cap.
+- After Stop, the worker finishes speech, matches speaker intervals and generates notes in Indian English. Task and decision timestamps open their original transcript line and play surrounding audio. Speaker names are optional. Edit or reject suggestions, reopen a meeting, or regenerate from saved audio. Unassigned work is Open. Items needing review require confirmation.
+- Deleting a meeting removes audio and its related database rows, including corrections. Loss of microphone access or a process interruption may leave a gap. After a restart Minutes offers the last saved audio. No software can recover speech the microphone never captured.
+
+## Check the work
+
+| Command | Check |
+| --- | --- |
+| `python3 -m unittest discover -s tests -v` | Host-side scoring and safe deployment tooling |
+| `python3 tools/score.py tests/fixtures/expected.json tests/fixtures/actual.json` | Demonstrate the scoring method on fictional examples |
+| `python3 tools/speech_models.py --verify-only` | Check the speech runtime and all speech assets locally |
+| `python3 tools/notes_models.py --output .models --verify-only` | Check the notes weights locally |
+| `./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest` | Run JVM tests and compile the app and instrumentation suite |
+| `./gradlew :app:connectedDebugAndroidTest` | Run Room and Compose checks on a dedicated, authorised test device |
+
+Use a clean test device for instrumentation. Never run device tests over a private collection or an active meeting. Performance results require a real phone. [The rehearsal](rollout.md) and [scoring details](tools/evaluation.md) distinguish source tests from measured quality.
+
+## Engineering
+
+See [architecture](architecture.md), [implementation plan](rollout.md) and [status](STATUS.md). All app code is in app/src. The Python utilities run on the development host. For CI or a non-Mac build supply a JDK and SDK platform 36, build tools 35.0.0, then run `python3 tools/speech_models.py --aar-only` and the Gradle test command above. The CI workflow never receives meeting data.
+
+## Model and runtime sources
+
+| Component | Source |
+| --- | --- |
+| Speech and speaker runtime | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4) |
+| Streaming multilingual speech | [NVIDIA Nemotron 3.5 ASR](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) and [INT8 export](https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11) |
+| Speaker segmentation and embeddings | [pyannote](https://huggingface.co/pyannote/segmentation-3.0), [ONNX conversion](https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0), [TitaNet](https://huggingface.co/csukuangfj/speaker-embedding-models) |
+| Language model and runtime | [Qwen3.5 0.8B](https://huggingface.co/litert-community/Qwen3.5-0.8B) and [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM) |
+
+Model files and native libraries are fetched separately under their upstream terms. The repository includes no meeting data or credentials. This is a development build. Shipping to other people needs signed release distribution, protected model provisioning, a permissions and licence review, and device validation.
