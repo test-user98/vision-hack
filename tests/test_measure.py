@@ -41,6 +41,7 @@ class MeasureTest(unittest.TestCase):
         self.uploads, self.removed, self.commands = [], [], []
         self.issue = ""
         self.english = False
+        self.recall = False
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
         self.phone_type = stack.enter_context(patch.object(deploy, "Phone"))
@@ -85,17 +86,19 @@ class MeasureTest(unittest.TestCase):
 
     def instrument(self, phone, cmd, timeout):
         self.commands.append(cmd)
-        self.assertEqual(shlex.split(cmd)[:14], [
+        self.assertEqual(shlex.split(cmd)[:17 if self.recall else 14], [
             "am", "instrument", "-w", "-r", "-e", "class", measure.TEST,
-            "-e", "fixture", self.token, "-e", "hint", "en" if self.english else "auto", rehearse.RUNNER,
+            "-e", "fixture", self.token, "-e", "hint", "en" if self.english else "auto",
+            *(["-e", "preset", "recall"] if self.recall else []), rehearse.RUNNER,
         ])
         if self.issue == "timeout":
             raise subprocess.TimeoutExpired("PRIVATE", timeout)
         if self.issue == "schema":
             return response(unknown="PRIVATE")
+        modes = dict(english=int(self.english), recall=int(self.recall))
         if isinstance(json.loads(self.uploads[-1]), dict):
-            return response(duration_ms=len(self.uploads[-2]) // 32, ref_speakers=0, speaker_00=0)
-        return response(duration_ms=len(self.uploads[-2]) // 32, ok=int(self.issue != "failed"))
+            return response(duration_ms=len(self.uploads[-2]) // 32, ref_speakers=0, speaker_00=0, **modes)
+        return response(duration_ms=len(self.uploads[-2]) // 32, ok=int(self.issue != "failed"), **modes)
 
     def call(self, *args, expected=0):
         out, err = io.StringIO(), io.StringIO()
@@ -159,6 +162,32 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual([json.loads(data) for data in self.uploads[1::2]], [self.words[str(i)] for i in selected])
         self.assertEqual(len(set(self.removed)), 4)
         self.assertEqual(set(rows[0]), measure.SCORES.union({"fixture"}))
+
+    def test_recall_trial_holds_preset_constant_and_checks_before_scoring(self):
+        self.recall = True
+        with contextlib.ExitStack() as stack:
+            jobs = []
+            stack.enter_context(patch.object(deploy, "main", side_effect=lambda argv: jobs.append("deploy")))
+            stack.enter_context(patch("tools.device_checks.check", side_effect=lambda p: not jobs.append("app")))
+            stack.enter_context(patch.object(rehearse, "quality", side_effect=lambda *a: not jobs.append("notes")))
+            stack.enter_context(patch.object(measure, "relaunch", side_effect=lambda *a: not jobs.append("launch")))
+            rows = self.call("--deploy", "--check-app", "--quality", "--recall", "--fixture", "1")
+            self.assertEqual([r.get("recall") for r in rows], [1, None])
+            self.assertEqual(rows[-1], {"launched": 1, "checks_ok": 1})
+            self.assertEqual(jobs, ["deploy", "app", "notes", "launch"])
+            self.assertEqual(len(self.removed), 1)
+
+    def test_older_apk_or_mismatched_mode_never_counts_as_an_experiment(self):
+        clip = rehearse.fixtures(self.root)[0]
+        old = response().replace(', "recall": 0', '').replace('"recall": 0, ', '')
+        self.assertNotIn('"recall"', old)
+        for raw in (old, response(recall=1), response(english=1), response(recall=2)):
+            with self.assertRaises(rehearse.Refused):
+                measure.scores(raw, clip)
+        with self.assertRaises(rehearse.Refused):
+            measure.scores(response(), clip, recall=True)
+        with self.assertRaises(rehearse.Refused):
+            measure.scores(response(), clip, english=True)
 
     def test_english_and_repeated_selection(self):
         self.english = True

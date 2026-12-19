@@ -30,7 +30,7 @@ TEST = "dev.vision.meet.ReferenceReplayTest"
 MATRIX = tuple(f"speaker_{row}{column}" for row in range(4) for column in range(6))
 SCORES = frozenset("""
     ok duration_ms asr_ms diarization_ms ref_words hyp_words substitutions deletions
-    insertions ref_speakers hyp_speakers
+    insertions ref_speakers hyp_speakers recall english
 """.split()).union(MATRIX)
 
 
@@ -109,13 +109,17 @@ def selected(directory, references, requested):
     return jobs
 
 
-def command(token, english):
+def command(token, english, recall=False):
     extras = ["-e", "fixture", token, "-e", "hint", "en" if english else "auto"]
+    if recall:
+        extras.extend(["-e", "preset", "recall"])
     return rehearse.filtered_command(TEST, extras, "scores", SCORES)
 
 
-def scores(output, clip, timed=True):
+def scores(output, clip, timed=True, recall=False, english=False):
     row = rehearse.read_metrics(output, "scores", SCORES)
+    if row["recall"] != int(recall) or row["english"] != int(english):
+        raise rehearse.Refused("Handset used a different speech profile. Rebuild both packages.")
     if min(row.values()) < 0 or row["duration_ms"] != clip.stats["duration_ms"]:
         raise rehearse.Refused("Invalid benchmark counters or duration.")
     voices = sum(any(row[f"speaker_{r}{c}"] for c in range(6)) for r in range(4))
@@ -149,7 +153,7 @@ def upload(phone, path, stream, size, digest):
         raise rehearse.Refused("Private benchmark file verification failed.")
 
 
-def measure(phone, clip, payload, english, digests):
+def measure(phone, clip, payload, english, digests, recall=False):
     token = str(uuid.uuid4())
     stem = "no_backup/rehearsal/" + token
     audio, reference = stem + ".pcm", stem + ".json"
@@ -163,9 +167,9 @@ def measure(phone, clip, payload, english, digests):
             upload(phone, audio, pcm, clip.stats["pcm_bytes"], clip.digest.hex())
             upload(phone, reference, words, len(payload), hashlib.sha256(payload).hexdigest())
             check_pair(phone, *digests)
-            output = rehearse.run_test(phone, command(token, english), clip.stats["duration_ms"] / 1000 + 240)
+            output = rehearse.run_test(phone, command(token, english, recall), clip.stats["duration_ms"] / 1000 + 240)
             # The exact compact JSON uploaded above determines the expected mode.
-            return scores(output, clip, timed=payload.startswith(b"["))
+            return scores(output, clip, timed=payload.startswith(b"["), recall=recall, english=english)
         finally:
             try:
                 phone.private(f"rm -f {audio} {reference}")
@@ -201,9 +205,14 @@ def main():
     parser.add_argument("--fixture", type=int, action="append", help="Repeat to select multiple referenced clips")
     parser.add_argument("--english", action="store_true", help="Force English recognition instead of Auto")
     parser.add_argument("--check-app", action="store_true", help="Run isolated app tests before scoring")
+    parser.add_argument("--recall", action="store_true", help="Test the opt-in Distant voices profile")
+    parser.add_argument("--deploy", action="store_true", help="Build and deploy the matching app first")
+    parser.add_argument("--quality", action="store_true", help="Run the known-answer synthetic notes check")
     args = parser.parse_args()
     try:
         jobs = selected(args.directory, args.references, args.fixture)
+        if args.deploy:
+            deploy.main([])
         phone, digests = prepare()
         failed = False
         if args.check_app:
@@ -212,13 +221,18 @@ def main():
             else:
                 import device_checks
             failed = not device_checks.check(phone)
+        if args.quality:
+            check_pair(phone, *digests)
+            failed |= not rehearse.quality(phone, digests[0])
         phone.private("umask 077; mkdir -p no_backup/rehearsal")
         for i, clip, payload in jobs:
-            result = measure(phone, clip, payload, args.english, digests)
+            result = measure(phone, clip, payload, args.english, digests, args.recall)
             print(json.dumps({"fixture": i, **result}), flush=True)
             failed |= result["ok"] == 0
-        if args.check_app:
-            failed |= not relaunch(phone, digests)
+        if args.check_app or args.deploy:
+            launched = relaunch(phone, digests)
+            failed |= not launched
+            print(json.dumps(dict(launched=int(launched), checks_ok=int(not failed))), flush=True)
         return int(failed)
     except rehearse.Refused as exc:
         print(str(exc), file=sys.stderr)

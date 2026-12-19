@@ -26,6 +26,7 @@ class ReferenceReplayTest {
             "ok" to 0L, "duration_ms" to 0L, "asr_ms" to 0L, "diarization_ms" to 0L,
             "ref_words" to 0L, "hyp_words" to 0L, "substitutions" to 0L, "deletions" to 0L,
             "insertions" to 0L, "ref_speakers" to 0L, "hyp_speakers" to 0L,
+            "recall" to 0L, "english" to 0L,
         )
         for (row in 0..3) for (col in 0..5) output["speaker_$row$col"] = 0L
         try {
@@ -66,7 +67,13 @@ class ReferenceReplayTest {
                 require(word.length in 1..160 && word.isNotBlank())
                 Turn(index + 1L, start, end, word, label)
             }
-            val profile = RunProfile("balanced", SpeechHint.parse(hint)).key
+            val preset = args.getString("preset", "balanced")
+            require(preset == "balanced" || preset == "recall")
+            val profile = RunProfile(preset, SpeechHint.parse(hint)).key
+            // Report the configuration parsed by the handset, not the caller's requested mode.
+            val resolved = RunProfile.parse(profile)
+            output["recall"] = if (resolved.blankPenalty == 1f) 1L else 0L
+            output["english"] = if (resolved.hint == SpeechHint.ENGLISH) 1L else 0L
             val models = Models.create(context, profile)
             check(models.speech.available() && models.speakers.available())
             val recognised = mutableListOf<Turn>()
@@ -92,7 +99,7 @@ class ReferenceReplayTest {
             check(asr > 0 && labels > 0 && recognised.isNotEmpty())
             val scores = if (transcript == null) ReferenceScore.score(reference, recognised)
                 else ReferenceScore.transcriptOnly(transcript, recognised)
-            check(scores.keys == output.keys - setOf("ok", "duration_ms", "asr_ms", "diarization_ms"))
+            check(scores.keys == output.keys - setOf("ok", "duration_ms", "asr_ms", "diarization_ms", "recall", "english"))
             output.putAll(scores)
             output["asr_ms"] = asr
             output["diarization_ms"] = labels
