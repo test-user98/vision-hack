@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Check local WAV fixtures or replay them through the installed Minutes debug app.
+
+Use --verify-only first. This mode needs neither Android tools nor a phone.
+Every stdout line is numeric JSON. A run of digital zeroes can be silence or
+missing input. Full-scale samples flag possible clipping. Neither proves a fault.
+"""
+
+import argparse
+from array import array
+from dataclasses import dataclass, field
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import uuid
+
+if __package__:
+    from . import deploy
+else:
+    import deploy
+
+
+TEST_APK = deploy.ROOT / "app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+TEST_PACKAGE = "dev.vision.meet.test"
+RUNNER = TEST_PACKAGE + "/androidx.test.runner.AndroidJUnitRunner"
+TEST_CLASS = "dev.vision.meet.FixtureReplayTest"
+METRICS = frozenset("""
+    ok paced duration_ms elapsed_ms after_stop_ms first_partial_ms turns words
+    speakers overlaps facts decisions tasks review missing_evidence pss_kb pss_peak_kb
+    max_writer_lag_ms asr_ms diarization_ms notes_ms validation_failures failures
+""".split())
+
+
+class Refused(Exception):
+    """Only fixed, content-free diagnostics may reach the terminal."""
+
+
+@dataclass(frozen=True)
+class Fixture:
+    path: Path = field(repr=False)
+    offset: int
+    digest: bytes = field(repr=False)
+    stats: dict
+
+
+def bounds(stream, size):
+    """Walk RIFF chunks without copying metadata or accepting torn samples."""
+    riff, declared, kind = struct.unpack("<4sI4s", stream.read(12))
+    if riff != b"RIFF" or kind != b"WAVE" or declared + 8 != size:
+        raise Refused("Invalid or truncated WAV container.")
+    fmt = data = None
+    while stream.tell() < size:
+        tag, count = struct.unpack("<4sI", stream.read(8))
+        start = stream.tell()
+        end = start + count + (count & 1)
+        if end > size:
+            raise Refused("Truncated WAV chunk.")
+        if tag == b"fmt ":
+            if fmt is not None or count < 16:
+                raise Refused("Invalid WAV format header.")
+            fmt = struct.unpack("<HHIIHH", stream.read(16))
+        elif tag == b"data":
+            if data is not None or not 32 <= count <= 30 * 60 * 32_000 or count % 2:
+                raise Refused("Expected one complete PCM stream of at most 30 minutes.")
+            data = start, count
+        stream.seek(end)
+    if fmt != (1, 1, 16_000, 32_000, 2, 16) or data is None:
+        raise Refused("Expected an uncompressed 16 kHz mono PCM16 WAV.")
+    return data
+
+
+def inspect(path, destination=None):
+    # Reject links and special files. A second scan before upload also catches changes.
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise Refused("Expected regular WAV files only.")
+        offset, length = bounds(stream, info.st_size)
+        stream.seek(offset)
+        digest = hashlib.sha256()
+        remaining = length
+        clipped = zeroes = longest = runs = 0
+        while remaining:
+            chunk = stream.read(min(remaining, 65_536))
+            if not chunk or len(chunk) % 2:
+                raise Refused("Truncated WAV data.")
+            remaining -= len(chunk)
+            digest.update(chunk)
+            if destination is not None:
+                destination.write(chunk)
+            samples = array("h", chunk)
+            if sys.byteorder == "big":
+                samples.byteswap()
+            for sample in samples:
+                if sample == 0:
+                    zeroes += 1
+                    if zeroes == 1600:
+                        runs += 1
+                    if zeroes > longest:
+                        longest = zeroes
+                else:
+                    zeroes = 0
+                    if sample == 32767 or sample == -32768:
+                        clipped += 1
+        return Fixture(path, offset, digest.digest(), {
+            "wav_bytes": info.st_size, "pcm_bytes": length, "duration_ms": length // 32,
+            "zero_runs_100ms": runs, "longest_zero_ms": longest // 16,
+            "full_scale_samples": clipped,
+        })
+
+
+def fixtures(directory):
+    if not directory.is_dir() or directory.is_symlink():
+        raise Refused("Specify a directory containing WAV files.")
+    paths = [p for p in directory.iterdir() if p.suffix.lower() == ".wav"]
+    if not paths:
+        raise Refused("No WAV files to check.")
+    clips = [inspect(p) for p in sorted(paths)]
+    return sorted(clips, key=lambda clip: clip.stats["pcm_bytes"])
+
+
+def verify_apk():
+    manifest = deploy.output([str(deploy.AAPT), "dump", "permissions", str(TEST_APK)])
+    names = []
+    for line in manifest.splitlines():
+        tag, _, properties = line.strip().partition(":")
+        if tag == "package":
+            fields = shlex.split(properties)
+            if fields:
+                names.append(fields[0].removeprefix("name="))
+    if names != [TEST_PACKAGE] or "android.permission.INTERNET" in manifest:
+        raise Refused("Expected the offline Minutes Android test APK.")
+
+
+def idle(phone):
+    if phone.adb("shell", "-T", deploy.SERVICE_CHECK) != "idle":
+        raise Refused("Minutes is active or its service state is unknown. Rehearsal skipped.")
+
+
+def test_command(token, paced):
+    # Filter on Android before USB transport. Never return runner stdout, errors,
+    # traces or arbitrary strings. Repeat the metric checks on the host.
+    pair = '"(' + "|".join(sorted(METRICS)) + ')":[ ]*-?[0-9]+'
+    pattern = (r'^INSTRUMENTATION_STATUS: metrics=[{]' + pair + '(,[ ]*' + pair +
+               r')*[}]$|^INSTRUMENTATION(_STATUS)?_CODE: -?[0-9]+$')
+    command = shlex.join(["am", "instrument", "-w", "-r", "-e", "class", TEST_CLASS,
+                          "-e", "fixture", token, "-e", "paced", str(paced).lower(), RUNNER])
+    return command + " 2>&1 | grep -E " + shlex.quote(pattern)
+
+
+def result(output, clip, paced):
+    lines = output.splitlines()
+    prefix = "INSTRUMENTATION_STATUS: metrics="
+    rows = [line[len(prefix):] for line in lines if line.startswith(prefix)]
+    if (len(rows) != 1 or not lines or lines[-1] != "INSTRUMENTATION_CODE: -1"
+            or "INSTRUMENTATION_STATUS_CODE: 0" not in lines
+            or any(line.startswith("INSTRUMENTATION_STATUS_CODE: -") for line in lines)):
+        raise Refused("The fixture test failed or returned incomplete metrics.")
+    metrics = json.loads(rows[0])
+    if (not isinstance(metrics, dict) or metrics.keys() != METRICS
+            or any(type(value) is not int for value in metrics.values())
+            or metrics["paced"] != int(paced) or metrics["ok"] not in (0, 1)
+            or metrics["duration_ms"] != clip.stats["duration_ms"]):
+        raise Refused("Invalid fixture metric schema or duration.")
+    return metrics
+
+
+def replay(phone, clip, paced):
+    token = str(uuid.uuid4())
+    stem = "no_backup/rehearsal/" + token
+    dest = stem + ".pcm"
+    with tempfile.TemporaryFile() as pcm:
+        if inspect(clip.path, pcm) != clip:
+            raise Refused("A WAV changed after validation.")
+        pcm.seek(0)
+        idle(phone)
+        # Refuse a collision before enabling cleanup for this UUID only.
+        phone.private(f"test ! -e {dest} && test ! -e {stem}.paced.pcm")
+        try:
+            phone.private(f"umask 077; set -C; cat > {dest}", source=pcm)
+            if phone.private(f"wc -c < {dest}").strip() != str(clip.stats["pcm_bytes"]):
+                raise Refused("Fixture byte count differs on the phone.")
+            idle(phone)
+            # A native inference call may outlive Kotlin's coroutine timeout.
+            completed = subprocess.run(
+                [*phone.command, "shell", "-T", test_command(token, paced)],
+                cwd=deploy.ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, check=True,
+                timeout=clip.stats["duration_ms"] / 1000 + 240,
+            )
+            return result(completed.stdout.decode("ascii"), clip, paced)
+        finally:
+            try:
+                phone.private(f"rm -f {dest} {stem}.paced.pcm")
+            except (OSError, subprocess.SubprocessError, RuntimeError):
+                raise Refused(f"USB cleanup unconfirmed. Rehearsal UUID {token}.") from None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--directory", type=Path, required=True)
+    parser.add_argument("--serial", help="Explicit ADB device selector")
+    parser.add_argument("--paced", action="store_true", help="Feed audio at normal recording speed")
+    parser.add_argument("--verify-only", action="store_true", help="Local WAV checks only")
+    args = parser.parse_args()
+    try:
+        clips = fixtures(args.directory)
+        if args.verify_only:
+            for i, clip in enumerate(clips, 1):
+                print(json.dumps({"fixture": i, **clip.stats}), flush=True)
+            return 0
+        verify_apk()
+        phone = deploy.Phone(args.serial)
+        phone.check()
+        idle(phone)
+        phone.private("test -d .")  # run-as verifies the installed debug target
+        if "Success" not in phone.adb("install", "-r", "-t", str(TEST_APK)).splitlines():
+            raise Refused("Android test APK installation failed.")
+        phone.private("umask 077; mkdir -p no_backup/rehearsal")
+        failed = False
+        for i, clip in enumerate(clips, 1):
+            metrics = replay(phone, clip, args.paced)
+            print(json.dumps({"fixture": i, **metrics}), flush=True)
+            failed |= metrics["ok"] == 0 or metrics["failures"] > 0
+        return int(failed)
+    except Refused as error:
+        print(str(error), file=sys.stderr)
+    except subprocess.TimeoutExpired:
+        print("Offline rehearsal exceeded its time limit.", file=sys.stderr)
+    except KeyboardInterrupt:
+        print("Rehearsal cancelled.", file=sys.stderr)
+        return 130
+    except (OSError, ValueError, RuntimeError, struct.error, subprocess.CalledProcessError):
+        print("Unable to verify the WAVs or run the offline rehearsal. Check files, test APK and USB.", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

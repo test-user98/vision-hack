@@ -1,0 +1,222 @@
+"""Generate synthetic WAVs and intercept all phone commands. No device or SDK needed."""
+
+import contextlib
+import io
+import json
+from pathlib import Path
+import shlex
+import struct
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+import wave
+
+from tools import deploy, rehearse
+
+
+def runner_output(duration=10, paced=0, ok=1):
+    metrics = dict.fromkeys(rehearse.METRICS, 0)
+    metrics.update(ok=ok, paced=paced, duration_ms=duration, first_partial_ms=-1)
+    return "\n".join((
+        "INSTRUMENTATION_STATUS: class=dev.vision.meet.FixtureReplayTest",
+        "INSTRUMENTATION_STATUS: test=replay",
+        "INSTRUMENTATION_STATUS_CODE: 1",
+        "INSTRUMENTATION_STATUS: metrics=" + json.dumps(metrics),
+        "INSTRUMENTATION_STATUS_CODE: 0",
+        "INSTRUMENTATION_STATUS: stream=.",
+        "INSTRUMENTATION_STATUS_CODE: 0",
+        "INSTRUMENTATION_RESULT: stream=",
+        "Time: 1.2", "OK (1 test)", "INSTRUMENTATION_CODE: -1", "",
+    ))
+
+
+class RehearseTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.file = self.root / "private-fixture.wav"
+        self.samples = b"\x0a\x00\x0d\xff" * 80
+        self.wav(self.file, self.samples)
+        self.manifest = "package: name='dev.vision.meet.test'\n"
+        self.states = ["idle"]
+        self.commands = []
+        self.uploads = []
+        self.deleted = []
+        self.serial = ["-d"]
+        self.paced = False
+        self.problem = None
+        self.device = None
+
+    def wav(self, path, samples, rate=16_000):
+        with wave.open(str(path), "wb") as out:
+            out.setparams((1, 2, rate, 0, "NONE", "PCM"))
+            out.writeframes(samples)
+
+    def fake(self, args, **kwargs):
+        self.commands.append(args)
+        if args[0] == str(deploy.AAPT):
+            self.assertEqual(args[1:], ["dump", "permissions", str(rehearse.TEST_APK)])
+            return subprocess.CompletedProcess(args, 0, self.manifest.encode())
+        prefix = [str(deploy.ADB), *self.serial]
+        self.assertEqual(args[:len(prefix)], prefix)
+        cmd = args[len(prefix):]
+        if cmd == ["get-state"]:
+            out = "device"
+        elif cmd == ["shell", "getprop", "ro.product.cpu.abilist"]:
+            out = "arm64-v8a"
+        elif cmd == ["shell", "getprop", "ro.build.version.sdk"]:
+            out = "36"
+        elif cmd == ["shell", "-T", deploy.SERVICE_CHECK]:
+            out = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+        elif cmd == ["install", "-r", "-t", str(rehearse.TEST_APK)]:
+            out = "Success"
+        else:
+            self.assertEqual(cmd[:2], ["shell", "-T"])
+            words = shlex.split(cmd[2])
+            if words[0] == "am":
+                self.assertEqual(words[:14], [
+                    "am", "instrument", "-w", "-r", "-e", "class", rehearse.TEST_CLASS,
+                    "-e", "fixture", self.token, "-e", "paced", str(self.paced).lower(),
+                    "dev.vision.meet.test/androidx.test.runner.AndroidJUnitRunner",
+                ])
+                self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+                self.assertGreaterEqual(kwargs["timeout"], 240)
+                if self.problem == "timeout":
+                    raise subprocess.TimeoutExpired("PRIVATE_COMMAND", 240)
+                out = runner_output(len(self.uploads[-1]) // 32, int(self.paced))
+                if self.problem == "wrong duration":
+                    out = runner_output(duration=11)
+                if self.problem == "test failed":
+                    out = runner_output(ok=0)
+                if self.problem == "invalid response":
+                    out = "PRIVATE_TRANSCRIPT"
+            else:
+                self.assertEqual(words[:4], ["run-as", "dev.vision.meet", "sh", "-c"])
+                out = self.private(words[4], kwargs["stdin"])
+        return subprocess.CompletedProcess(args, 0, out.encode())
+
+    def private(self, script, source):
+        if script in ("test -d .", "umask 077; mkdir -p no_backup/rehearsal"):
+            return ""
+        if script.startswith("test ! -e "):
+            self.device = script.split()[3]
+            self.token = str(uuid.UUID(Path(self.device).stem))
+            self.assertEqual(self.device, "no_backup/rehearsal/" + self.token + ".pcm")
+            if self.problem == "collision":
+                raise subprocess.CalledProcessError(1, "PRIVATE_COMMAND")
+        elif script == f"umask 077; set -C; cat > {self.device}":
+            self.uploads.append(source.read())
+            if self.problem == "transfer":
+                raise subprocess.CalledProcessError(1, "PRIVATE_COMMAND")
+        elif script == f"wc -c < {self.device}":
+            return str(len(self.uploads[-1]) + int(self.problem == "size"))
+        elif script == f"rm -f {self.device} no_backup/rehearsal/{self.token}.paced.pcm":
+            self.deleted.append(self.device)
+            if self.problem == "cleanup":
+                raise subprocess.TimeoutExpired("PRIVATE_COMMAND", 60)
+        else:
+            self.fail(f"Unexpected private command {script}")
+        return ""
+
+    def run_cli(self, *args, expect=0):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        argv = ["rehearse.py", "--directory", str(self.root), *args]
+        with patch("sys.argv", argv), patch.object(subprocess, "run", side_effect=self.fake):
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                status = rehearse.main()
+        logs = stdout.getvalue() + stderr.getvalue()
+        self.assertEqual(status, expect, logs)
+        for forbidden in ("PRIVATE_", self.file.name, str(self.root)):
+            self.assertNotIn(forbidden, logs)
+        return [json.loads(line) for line in stdout.getvalue().splitlines()]
+
+    def test_offline_verification_measures_zero_runs_across_blocks_and_clipping(self):
+        data = b"\x01\x00" * 32_000 + b"\x00\x00" * 3_200 + b"\xff\x7f\x00\x80"
+        self.wav(self.file, data)
+        report, = self.run_cli("--verify-only")
+        self.assertEqual(report, dict(
+            fixture=1, pcm_bytes=len(data), wav_bytes=len(data) + 44, duration_ms=2200,
+            full_scale_samples=2, zero_runs_100ms=1, longest_zero_ms=200,
+        ))
+        self.assertFalse(self.commands)
+
+    def test_bad_rate_torn_empty_short_and_odd_files_fail_before_device_access(self):
+        for samples, rate in ((self.samples, 8_000), (b"", 16_000), (b"\0" * 30, 16_000),
+                              (b"\0" * 33, 16_000)):
+            self.wav(self.file, samples, rate)
+            self.run_cli(expect=1)
+        self.wav(self.file, self.samples)
+        self.file.write_bytes(self.file.read_bytes()[:-4])
+        self.run_cli(expect=1)
+        self.assertFalse(self.commands)
+
+    def test_rejects_links_and_missing_wavs(self):
+        self.file.rename(self.root / "data")
+        self.run_cli(expect=1)
+        self.file.symlink_to(self.root / "data")
+        self.run_cli(expect=1)
+        self.assertFalse(self.commands)
+
+    def test_files_are_stripped_sorted_and_cleaned_up(self):
+        original = self.file.read_bytes() + b"LIST\x04\0\0\0test"
+        self.file.write_bytes(original[:4] + struct.pack("<I", len(original)-8) + original[8:])
+        self.wav(self.root / "z.WAV", self.samples[:64])
+        self.serial = ["-s", "TEST123"]
+        self.paced = True
+        reports = self.run_cli("--serial", "TEST123", "--paced")
+        self.assertEqual([r["duration_ms"] for r in reports], [2, 10])
+        self.assertEqual(self.uploads, [self.samples[:64], self.samples])
+        self.assertEqual(len(set(self.deleted)), 2)
+        self.assertEqual(sum("install" in c for c in self.commands), 1)
+
+    def test_active_unknown_or_racing_session_blocks_instrumentation(self):
+        for states in (["active"], ["unknown"], ["idle", "idle", "active"]):
+            self.states = states[:]
+            self.commands.clear()
+            self.run_cli(expect=1)
+            if len(states) == 1:
+                self.assertFalse(any("install" in c for c in self.commands))
+            self.assertFalse(any("am instrument" in c[-1] for c in self.commands))
+        self.assertEqual(len(self.deleted), 1)
+
+    def test_wrong_apk_or_internet_permission_blocks_installation(self):
+        for manifest in ("package: dev.vision.meet", "",
+                         "package: dev.vision.meet.test\nuses-permission-sdk-23: name='android.permission.INTERNET'"):
+            self.manifest = manifest
+            self.run_cli(expect=1)
+        self.assertTrue(all(c[0] == str(deploy.AAPT) for c in self.commands))
+
+    def test_cleanup_after_failures_and_no_raw_details(self):
+        for failure in ("transfer", "size", "timeout", "test failed", "invalid response", "wrong duration", "cleanup"):
+            with self.subTest(failure=failure):
+                self.problem = failure
+                self.deleted.clear()
+                self.run_cli(expect=1)
+                self.assertEqual(self.deleted, [self.device])
+
+    def test_collision_keeps_other_data(self):
+        self.problem = "collision"
+        self.run_cli(expect=1)
+        self.assertFalse(self.uploads)
+        self.assertFalse(self.deleted)
+
+    def test_real_shell_filter_rejects_strings_and_unknown_fields_before_usb(self):
+        raw = runner_output().replace(
+            "INSTRUMENTATION_STATUS_CODE: 1",
+            'INSTRUMENTATION_STATUS_CODE: 1\n'
+            'INSTRUMENTATION_STATUS: metrics={"turns":"PRIVATE_TRANSCRIPT"}\n'
+            'INSTRUMENTATION_STATUS: metrics={"PRIVATE_UNKNOWN":42}\n'
+            'INSTRUMENTATION_STATUS: stream=PRIVATE_TRANSCRIPT',
+        )
+        command = 'am() { printf "%s" "$FIXTURE"; }\n' + rehearse.test_command(str(uuid.uuid4()), False)
+        out = subprocess.check_output(["/bin/sh", "-c", command], env={"FIXTURE": raw}, text=True)
+        self.assertNotIn("PRIVATE", out)
+        self.assertNotIn("class=", out)
+        self.assertEqual(rehearse.result(out, rehearse.inspect(self.file), False)["ok"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

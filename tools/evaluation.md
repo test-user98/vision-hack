@@ -32,3 +32,26 @@ All times are nonnegative integers. Missing measurements and rates with zero den
 - Actions require the full task, mapped owner and deadline tuple. Decisions require matching text. Comparisons fold case, whitespace, Unicode forms and decimal digits. Duplicates count separately. Uncertain predictions count as attempts without credit.
 - Citation validity requires at least one ID, no duplicates and every ID present in actual turns. Check semantic support separately by listening to the audio. Citation validity is independent of tuple accuracy.
 - The nearest-rank p95 word latency goal is ≤1,500 ms with a ceiling of 3,000 ms. Notes aim for ≤45,000 ms and must finish in under 60,000 ms. These are project targets.
+
+## Private WAV rehearsal on Android
+
+Use test recordings already on the development Mac. Do not export real meeting audio from the phone. Supply a directory outside Git with uncompressed mono 16 kHz signed 16-bit PCM WAV files, each at most 30 minutes. Use an authorised device with the debug app, verified baseline packs and a matching test APK. The Mac setup compiles that APK. Finish active meetings before testing. Android instrumentation can restart the app process.
+
+```sh
+python3 tools/rehearse.py --directory "$HOME/Desktop/your-test-wavs" --verify-only
+python3 tools/rehearse.py --directory "$HOME/Desktop/your-test-wavs"
+python3 tools/rehearse.py --directory "$HOME/Desktop/your-test-wavs" --paced
+```
+
+The first command checks container structure, duration, clipping candidates and gaps of digital silence locally. It needs no phone. The second installs the test APK and sends each sample to temporary app-private storage over USB, shortest first. It runs the real baseline recogniser, speaker labelling and notes code. The last option feeds frames at normal speed. Run these checks separately from the airplane-mode demo. The test uses no microphone and does not create meetings in the library. It filters the instrumented result on the phone and passes only numeric fields back to the development Mac. Cleanup targets both temporary files for the current UUID. If USB disconnects, verify cleanup for that UUID after reconnecting.
+
+| Measurement | Interpretation |
+| --- | --- |
+| First partial | Time from the start of a paced clip to the first provisional text, including any leading silence and model load. This cannot measure word accuracy or display latency. |
+| After stop | On a paced run, time from the end of file delivery to the end of the pipeline. Fast replay includes processing the entire recording. Neither includes rendering the notes screen. |
+| PSS | Sampled proportional set size of the instrumentation process. Live capture uses an additional Android process. Sampling may miss short peaks. |
+| Speakers and overlaps | Counts only. Compare against a reference before reporting speaker accuracy. |
+| Missing evidence | A structural check that all cited turn IDs exist. A true statement still requires listening to those intervals. |
+| Validation failures | Counts model outputs that needed rejection or review. A low count alone cannot establish quality. |
+
+A result with no runtime failure is a smoke test. A live, unplugged, independently scored meeting is the acceptance test.

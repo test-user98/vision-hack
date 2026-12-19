@@ -36,7 +36,7 @@ The default streaming encoder uses a 560 ms window. To compare the 160 ms encode
 | `./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest` | Run JVM tests and compile the app and instrumentation suite |
 | `./gradlew :app:connectedDebugAndroidTest` | Run Room and Compose checks on a dedicated, authorised test device |
 
-Use a clean test device for instrumentation. Never run device tests over a private collection or an active meeting. Performance results require a real phone. [The rehearsal](rollout.md) and [scoring details](tools/evaluation.md) distinguish source tests from measured quality.
+For local WAV inputs, use the [private replay test](tools/evaluation.md#private-wav-rehearsal-on-android). Use a clean test device for the full instrumentation suite. Never run device tests over a private collection or an active meeting. Performance results require a real phone. [The rehearsal](rollout.md) and [scoring details](tools/evaluation.md) distinguish source tests from measured quality.
 
 ## Engineering
 
