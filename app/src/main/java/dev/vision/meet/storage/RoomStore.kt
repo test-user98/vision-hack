@@ -6,7 +6,7 @@ import dev.vision.meet.Detail
 import dev.vision.meet.Fact
 import dev.vision.meet.FactType
 import dev.vision.meet.audioOnlyOverlap
-import dev.vision.meet.notes.ExplicitCommitments
+import dev.vision.meet.notes.CaptionContext
 import dev.vision.meet.notes.Grounding
 import dev.vision.meet.reviewState
 import dev.vision.meet.RetainPreviousResult
@@ -94,13 +94,14 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
         if (meeting.stage !in setOf(Stage.READY, Stage.PARTIAL)) return@withTransaction
         val rows = dao.facts(id)
         if (rows.any { it.type == FactType.ACTION } || dao.rejections(id).isNotEmpty()) return@withTransaction
-        val turns = dao.turns(id).map { it.turn }.filterNot { it.audioOnlyOverlap }
+        val turns = dao.turns(id).map { it.turn }
         if (turns.isEmpty() || feedbackFor(id, turns).values.any { it.questionsSource() }) return@withTransaction
         val byId = turns.associateBy(Turn::id)
-        val recovered = ExplicitCommitments.supplement(turns, emptyList()).filter { fact ->
+        val recovered = CaptionContext.supplement(turns, emptyList()).filter { fact ->
             fact.type == FactType.ACTION && fact.evidence.isNotEmpty() &&
-                fact.evidence.all { byId[it]?.text?.isNotBlank() == true } &&
-                ReviewPolicy.check(fact, fact.evidence.map(byId::getValue)) == null
+                fact.evidence.all { byId[it]?.text?.isNotBlank() == true }
+        }.map { fact ->
+            fact.copy(review = ReviewPolicy.check(fact, fact.evidence.map(byId::getValue)) != null)
         }
         if (recovered.isEmpty()) return@withTransaction
         val last = rows.maxOfOrNull { it.id } ?: 0L
@@ -111,6 +112,7 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
             item.evidence.mapIndexed { i, turn -> EvidenceRow(id, item.id, i, turn) }
         })
         record(id, "SAVED_ACTION_COUNT", items.size.toLong())
+        record(id, "REVIEW_COUNT", (rows.count { it.review } + items.count { it.review }).toLong())
     }
 
     override suspend fun rateTurn(id: String, turn: Turn, feedback: TranscriptFeedback) = db.withTransaction {
@@ -445,6 +447,7 @@ class RoomStore internal constructor(private val db: MinutesDatabase) : MeetingS
             "REVIEW_DECISION" to "Check the decision",
             "REVIEW_SUMMARY" to "Check the summary",
             "REVIEW_ACTION" to "Check the action",
+            "REVIEW_DETAIL" to "Action needs more detail",
             "FINISH_MS" to "Final processing",
             "RECOVERED" to "Recovered recording",
             "GPU_FALLBACK" to "Using CPU fallback",

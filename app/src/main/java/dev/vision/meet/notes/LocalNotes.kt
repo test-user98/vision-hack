@@ -11,6 +11,7 @@ import com.google.ai.edge.litertlm.ResponseFormat
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import dev.vision.meet.Fact
+import dev.vision.meet.audioOnlyOverlap
 import dev.vision.meet.NotesEngine
 import dev.vision.meet.Turn
 import java.io.File
@@ -30,6 +31,8 @@ class LocalNotes(
     private val cache = context.cacheDir.absolutePath
 
     override fun available(): Boolean = model.isFile && model.length() == 486_539_264L
+
+    override suspend fun generateWithContext(turns: List<Turn>, startedAt: Long) = generate(turns, startedAt)
 
     override suspend fun generate(turns: List<Turn>, startedAt: Long): List<Fact> =
         withContext(Dispatchers.Default) {
@@ -82,7 +85,8 @@ class LocalNotes(
                             return decode(null)
                         }
                         val candidates = try {
-                            NotesPipeline(onEvent).extract(turns, startedAt, summary = { prompt ->
+                            NotesPipeline(onEvent).extract(turns.filterNot { it.audioOnlyOverlap },
+                                startedAt, summary = { prompt ->
                                 try {
                                     ask(prompt, true)
                                 } catch (cancel: CancellationException) {
@@ -96,13 +100,13 @@ class LocalNotes(
                         } catch (_: InvalidNotes) {
                             emptyList()
                         }
-                        val facts = ExplicitCommitments.supplement(turns, candidates)
+                        val facts = CaptionContext.supplement(turns, candidates)
                         if (facts.size > candidates.size || candidates.indices.any { i ->
                                 (candidates[i].owner == null && facts[i].owner != null) ||
                                     (candidates[i].due == null && facts[i].due != null)
                             }) onEvent("EXPLICIT_RECOVERY")
-                        for (index in candidates.indices) {
-                            if (!candidates[index].review && facts[index].review) {
+                        for (index in facts.indices) {
+                            if (candidates.getOrNull(index)?.review != true && facts[index].review) {
                                 onEvent("CLAIM_REVIEW")
                                 onEvent("VALIDATION_FAILED")
                             }

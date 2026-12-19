@@ -277,6 +277,7 @@ class MinutesAppTest {
     @Test fun approvingANoteFinishesReviewAndKeepsConfirmationVisible() {
         val screen = mutableStateOf(state)
         compose.setContent { MinutesApp(screen.value, actions) }
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Unverified"))
         compose.onNodeWithText("Unverified").assertIsDisplayed()
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasContentDescription("Note is accurate"))
         compose.onNodeWithContentDescription("Note is accurate").assertHeightIsAtLeast(48.dp)
@@ -358,10 +359,14 @@ class MinutesAppTest {
         compose.onNodeWithText("Notes & tasks").assertIsSelected()
         compose.onNodeWithText("Summary").assertIsDisplayed()
         compose.onNodeWithText("To-dos · 0").assertHasClickAction()
-        compose.onNodeWithText("Action items").assertIsDisplayed()
-        compose.onNodeWithText("No verified notes").assertIsDisplayed()
+        compose.onNodeWithText("No verified notes").assertDoesNotExist()
+        compose.onNodeWithText("Highlights to check").assertIsDisplayed()
         compose.onNodeWithText("Try again").assertDoesNotExist()
         compose.onNodeWithText("Generate notes").assertDoesNotExist()
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToNode(hasText("Action items"))
+        compose.onNodeWithText("Action items").assertIsDisplayed()
+        list.performScrollToNode(hasText("Review transcript"))
         compose.onNodeWithText("Review transcript").performClick()
         compose.onNodeWithText("Unclear").assertHasNoClickAction()
         compose.onNodeWithText("A + B").assertHasNoClickAction()
@@ -527,6 +532,7 @@ class MinutesAppTest {
         compose.runOnIdle { screen.value = state.copy(current = detail.copy(facts = emptyList())) }
         compose.onNodeWithText("Notes & tasks").assertIsSelected()
         compose.onNodeWithText("Summary").assertIsDisplayed()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Action items"))
         compose.onNodeWithText("Action items").assertIsDisplayed()
         compose.onNodeWithText("Transcript").performClick()
         compose.onNodeWithContentDescription("Back to meetings").performClick()
@@ -596,6 +602,55 @@ class MinutesAppTest {
         list.performScrollToNode(hasText("Edit transcript"))
         compose.onNodeWithText("Edit transcript").performClick()
         compose.onNodeWithText("Play through end").performScrollTo().assertHasClickAction()
+    }
+
+    @Test fun missingSummaryOffersCorrectedReplayWithoutCreatingFacts() {
+        val corrected = "Customer support needs more training."
+        val rejected = Turn(10, 18_000, 20_000, "Production orders doubled yesterday.", "A")
+        val saved = detail.copy(meeting = meeting.copy(stage = Stage.PARTIAL),
+            turns = listOf(turn, rejected), facts = emptyList(),
+            feedback = mapOf(turn.id to TranscriptFeedback(TranscriptVote.CORRECTED, corrected),
+                rejected.id to TranscriptFeedback(TranscriptVote.DOWN)))
+        show(state.copy(current = saved))
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToNode(hasText("Highlights to check"))
+        compose.onNodeWithText("Transcript excerpts", substring = true).assertExists()
+        compose.onNodeWithText("“$corrected”").assertExists()
+        compose.onNodeWithText(rejected.text, substring = true).assertDoesNotExist()
+        compose.onNodeWithText(turn.text, substring = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Note is accurate").assertDoesNotExist()
+        list.performScrollToNode(hasContentDescription("Play highlight at 00:14"))
+        compose.onNodeWithContentDescription("Play highlight at 00:14")
+            .assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("Transcript").assertIsSelected()
+        compose.onNodeWithText(corrected).assertIsDisplayed()
+        compose.onNodeWithText("Corrected").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(turn.id, actions.played)
+            assertNull(actions.added)
+            assertNull(actions.corrected)
+            assertEquals(0, actions.retries)
+        }
+    }
+
+    @Test fun highlightsKeepTheTaskShortcutAndDisappearWhenOutcomesAreConfirmed() {
+        val tasks = (1L..8L).map { task.copy(id = it, text = "Task $it") }
+        val screen = mutableStateOf(state.copy(current = detail.copy(facts = tasks)))
+        compose.setContent { MinutesApp(screen.value, actions) }
+        compose.onNodeWithText("Highlights to check").assertIsDisplayed()
+        compose.onNodeWithText("To-dos · 8").performClick()
+        compose.onNodeWithText("Action items").assertIsDisplayed()
+        compose.onNodeWithText("Task 1").assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("Note is accurate").onFirst().assertHasClickAction()
+        val confirmed = detail.copy(facts = listOf(task.copy(review = false)))
+        compose.runOnIdle { screen.value = state.copy(current = confirmed) }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        compose.onNodeWithText(requireNotNull(confirmed.outcomeSummary())).assertIsDisplayed()
+        compose.onNodeWithText("Highlights to check").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Play highlight at 00:14").assertDoesNotExist()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasContentDescription("Play source at 00:14"))
+        compose.onNodeWithContentDescription("Play source at 00:14").assertHasClickAction()
+        compose.runOnIdle { assertEquals(-1L, actions.played) }
     }
 }
 

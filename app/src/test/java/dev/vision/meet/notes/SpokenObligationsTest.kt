@@ -43,10 +43,75 @@ class SpokenObligationsTest {
             "I need to ask when I need to submit the project by six PM", "I do not need to submit the project",
             "We need to confirm he said I need to submit the project by six PM.",
             "$second?", "$second or 7 PM")) assertTrue(bad, notes(listOf(row(1, bad))).isEmpty())
-        assertTrue(notes(listOf(row(3, first, null))).isEmpty())
+        val uncertain = one.copy(owner = null, review = true)
+        assertEquals(listOf(uncertain), notes(listOf(row(3, first, null))))
         val proposed = """[{"type":"action","text":"Prepare for interview","evidence":[1]}]"""
         assertTrue(notes(listOf(row(3, first, null)), proposed).single().review)
-        assertTrue(notes(listOf(row(3, first).copy(overlap = true))).isEmpty())
+        assertEquals(listOf(uncertain), notes(listOf(row(3, first).copy(overlap = true))))
+    }
+
+    private val interview = "I need to give interview today"
+    private val submission = "I need to submit by 6 PM"
+    private val today = Fact(1, FactType.ACTION, "Give interview", listOf(3), "Speaker B", "today")
+    private val timed = Fact(2, FactType.ACTION, "Submit", listOf(3), "Speaker B", "6 PM", review = true)
+
+    @Test fun bareTimedVerbNeedsAnObjectEvenIfADraftTriesToSupplyOne() {
+        val caption = row(3, "$interview and $submission.")
+        for (draft in listOf("[]", " [ ] ", "not-json",
+            """[{"type":"action","text":"Submit the interview","evidence":[1]}]""",
+            """[{"type":"action","text":"Give an interview","evidence":[1]},
+                {"type":"action","text":"Submit","evidence":[1]}]""")) {
+            assertEquals(draft, listOf(today, timed), notes(listOf(caption), draft))
+        }
+        assertEquals(listOf(today, timed.copy(owner = "Speaker A", evidence = listOf(4))),
+            notes(listOf(row(3, interview), row(4, submission, "A"))))
+        assertEquals(listOf(today, timed), notes(listOf(row(3, "$interview I need to submit it by six p.m."))))
+        for (article in listOf("an ", "the ", "")) {
+            val text = "like I need to give " + article + "interview today, right, and like I need to submit by like six pm right"
+            assertEquals(listOf(today.copy(text = "Give " + article + "interview"), timed), notes(listOf(row(3, text))))
+        }
+        assertEquals(listOf(today, timed.copy(evidence = listOf(3, 4), due = "7 PM")),
+            notes(listOf(caption, row(4, "Actually make it seven P M."))))
+        assertTrue(notes(listOf(row(3, "I need to submit"))).isEmpty())
+        assertTrue(notes(listOf(row(3, "I need to submit by 6 PM?"))).isEmpty())
+        assertTrue(notes(listOf(row(3, "I do not need to submit by 6 PM."))).isEmpty())
+        assertTrue(notes(listOf(row(3, submission), row(4, "Drop that."))).isEmpty())
+    }
+
+    @Test fun aSubmissionReplyOnlyChangesTheMatchingUnderspecifiedTask() {
+        val caption = row(3, "$interview and $submission.")
+        for (reply in listOf("Drop the submission.", "No, cancel the submission.", "I won't submit.",
+            "I don't need to submit.", "Don't submit it.", "Do not submit.")) {
+            assertEquals(reply, listOf(today), notes(listOf(caption, row(4, reply))))
+        }
+        for (reply in listOf("Actually, submit by 7 PM.", "Move the submission to seven PM.")) {
+            val rows = listOf(caption, row(4, reply))
+            assertEquals(reply, listOf(today, timed.copy(evidence = listOf(3, 4), due = "7 PM")), notes(rows))
+            assertEquals(listOf(today), notes(listOf(caption, row(4, reply, "A"))))
+        }
+        val onlyInterview = row(3, "I need to give an interview by 6 PM")
+        assertEquals("6 PM", notes(listOf(onlyInterview, row(4, "Actually submit by 7 PM."))).single().due)
+    }
+
+    @Test fun uniqueProjectSubmissionCanBeWithdrawnByItsSpeaker() {
+        val project = row(3, "I need to submit the project by six PM.")
+        val draft = """[{"type":"action","text":"Submit the project","evidence":[1]}]"""
+        for (reply in listOf("I won't submit it.", "Drop the submission.")) {
+            val rows = listOf(project, row(4, reply))
+            assertTrue(reply, notes(rows).isEmpty())
+            assertTrue(reply, notes(rows, draft).isEmpty())
+            assertEquals(listOf(today), notes(listOf(project.copy(text = "$interview and " + project.text), row(4, reply))))
+        }
+    }
+
+    @Test fun noReliableVoiceNeverProducesAPersonalAssignment() {
+        val caption = row(3, "$interview and $submission")
+        val expected = listOf(today.copy(owner = null, review = true), timed.copy(owner = null))
+        for (source in listOf(caption.copy(overlap = true), caption.copy(speaker = null))) {
+            assertEquals(expected, notes(listOf(source)))
+            assertEquals(expected, notes(listOf(source),
+                """[{"type":"action","text":"Give interview","owner":"Speaker B","evidence":[1]}]"""))
+        }
     }
 
     @Test fun aFluentDraftCannotJoinTheObjectOfOneTaskToAnother() {

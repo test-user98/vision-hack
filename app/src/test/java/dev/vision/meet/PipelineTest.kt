@@ -221,7 +221,11 @@ class PipelineTest {
             f.replay()
             f.assertWarned(if (ready) "NOTES_FAILED" else "NOTES_SKIPPED")
             assertEquals(listOf(labelled), f.labels)
-            assertTrue(f.facts.isEmpty())
+            val recovered = f.facts.single()
+            assertTrue(recovered.review)
+            assertEquals(action.text, recovered.text)
+            assertEquals(action.evidence, recovered.evidence)
+            assertTrue(f.timing("NOTES_MS").isEmpty())
         }
     }
 

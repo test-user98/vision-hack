@@ -5,7 +5,7 @@ import dev.vision.meet.FactType
 import dev.vision.meet.Hinglish
 import dev.vision.meet.Turn
 
-/** Recover only complete, explicit statements missed by the model. Never generate a summary here. */
+/** Recover explicit statements missed by the model. Incomplete tasks always need review. */
 internal object ExplicitCommitments {
     private val decision = Regex(
         """(?:(?:we(?: have|['’]ve)?|the team) (?:agreed|decided) to|the decision is to) (.+)""",
@@ -26,7 +26,7 @@ internal object ExplicitCommitments {
     private val verbs = words(
         "send share email draft prepare write create check review submit deliver schedule book update " +
             "finish complete publish confirm contact call test fix order finalise finalize upload verify " +
-            "arrange organise organize release present print file provide design compile collect",
+            "arrange organise organize release present print file provide design compile collect give",
     )
     private val decisions = words("pilot launch run use adopt start choose hire open approve approved switch extend keep move offer")
     private val excluded = words(
@@ -94,6 +94,8 @@ internal object ExplicitCommitments {
         return action.type == FactType.ACTION && taskWords(action) == taskWords(proposedText)
     }
 
+    internal fun taskVerb(text: String) = text.lowercase() in verbs
+
     internal fun validTask(text: String): Boolean {
         if (!english.matches(text)) return false
         val tokens = text.lowercase().split(' ')
@@ -108,7 +110,7 @@ internal object ExplicitCommitments {
             val next = ordered.getOrNull(index + 1)
             val needs = SpokenObligations.inTurn(turn)
             if (needs.isEmpty()) listOfNotNull(explicit(turn, next))
-            else needs.mapNotNull { SpokenObligations.corrected(it, turn, next, needs.size) }
+            else needs.mapNotNull { SpokenObligations.corrected(it, turn, next, needs) }
         }
         val candidates = perTurn.map { it.singleOrNull() }
         val actionCitations = facts.filter { it.type == FactType.ACTION }
@@ -178,7 +180,7 @@ internal object ExplicitCommitments {
     // Missing fields are recoverable only from one unambiguous, independently checked statement.
     // Never promote a review suggestion or transfer a detail across tasks sharing just a keyword.
     private fun completeAction(fact: Fact, candidate: Fact): Fact {
-        if (fact.type != FactType.ACTION || candidate.type != FactType.ACTION || fact.review ||
+        if (fact.type != FactType.ACTION || candidate.type != FactType.ACTION || fact.review || candidate.review ||
             taskWords(fact) != taskWords(candidate) ||
             (fact.owner != null && !fact.owner.equals(candidate.owner, true)) ||
             (fact.due != null && !fact.due.equals(candidate.due, true))) return fact
@@ -202,8 +204,23 @@ internal object ExplicitCommitments {
             val later = turns[i]
             val line = later.text.trim()
             adjacent = adjacent && i - last <= 3 && later.startMs - turns[last].endMs <= 8_000
+            if (adjacent && later.speaker != null && later.speaker == turns[last].speaker &&
+                !later.overlap && !turns[last].overlap && later.startMs >= turns[last].endMs &&
+                SpokenObligations.uniqueSubmission(candidates[last])?.let {
+                    it.owner == null || it.owner == "Speaker " + later.speaker
+                } == true &&
+                SpokenObligations.cancelsSubmission(line)) {
+                if (fact.type == FactType.ACTION && fact.text.substringBefore(' ').equals("Submit", true)) return later.id
+                adjacent = false
+                continue
+            }
             if (Grounding.withdrawsClaim(line, fact.text, immediate = adjacent)) return later.id
             if (adjacent) {
+                // A verified correction to a different task in the same caption is not a dispute.
+                if (candidates[last].any { it.evidence.last() == later.id && !sameWork(fact, it) }) {
+                    adjacent = false
+                    continue
+                }
                 val reversed = reversal.matchEntire(line)?.groupValues?.get(1)
                 if (reversed != null && (reversed.isEmpty() ||
                         reversed.equals(fact.text.substringBefore(' '), ignoreCase = true))) return later.id

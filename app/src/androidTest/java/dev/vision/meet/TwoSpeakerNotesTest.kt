@@ -19,7 +19,11 @@ class TwoSpeakerNotesTest {
         assumeTrue(InstrumentationRegistry.getArguments().getString("obligations") == "true")
         val runner = InstrumentationRegistry.getInstrumentation()
         val meeting = Meeting("test", "Test", 1_797_662_000_000L, 7800, Stage.READY)
-        val words = listOf(
+        val brief = InstrumentationRegistry.getArguments().getString("brief") == "true"
+        val words = if (brief) listOf(
+            Turn(11, 0, 5000, "I need to give interview today and I need to submit by 6 PM.", "A"),
+            Turn(24, 5500, 6600, "Okay.", "B")
+        ) else listOf(
             Turn(11, 0, 3700, "Tomorrow I need to prepare for an interview with Acme.", "A"),
             Turn(24, 4000, 7600, "This project we need to submit by 6 PM.", "B")
         )
@@ -42,15 +46,26 @@ class TwoSpeakerNotesTest {
             counters["review"] = (facts.size - checked.size).toLong()
             counters["points"] = checked.count { it.type == FactType.POINT }.toLong()
             if (detail.outcomeSummary() != null) counters["outcome_summary"] = 1
-            counters["prep"] = tasks.count {
-                it.owner == "Speaker A" && it.evidence == listOf(11L) && it.due.equals("tomorrow", true) &&
-                    it.text.contains("prepare", true) && it.text.contains("interview", true)
-            }.toLong()
-            counters["submission"] = tasks.count {
-                it.owner == null && it.evidence == listOf(24L) &&
-                    it.due?.replace(" ", "")?.replace(".", "").equals("6pm", true) &&
-                    it.text.contains("submit", true) && it.text.contains("project", true)
-            }.toLong()
+            if (brief) {
+                counters["prep"] = tasks.count {
+                    it.owner == "Speaker A" && it.evidence == listOf(11L) && it.due.equals("today", true) &&
+                        it.text.contains("interview", true)
+                }.toLong()
+                counters["submission"] = facts.count {
+                    it.type == FactType.ACTION && it.review && it.evidence == listOf(11L) &&
+                        it.text.equals("Submit", true) && it.owner == "Speaker A" && it.due.equals("6 PM", true)
+                }.toLong()
+            } else {
+                counters["prep"] = tasks.count {
+                    it.owner == "Speaker A" && it.evidence == listOf(11L) && it.due.equals("tomorrow", true) &&
+                        it.text.contains("prepare", true) && it.text.contains("interview", true)
+                }.toLong()
+                counters["submission"] = tasks.count {
+                    it.owner == null && it.evidence == listOf(24L) &&
+                        it.due?.replace(" ", "")?.replace(".", "").equals("6pm", true) &&
+                        it.text.contains("submit", true) && it.text.contains("project", true)
+                }.toLong()
+            }
             if (counters["prep"] == 1L && counters["submission"] == 1L && counters["tasks"] == 2L &&
                 (counters.getValue("points") > 0 || counters["outcome_summary"] == 1L)) counters["ok"] = 1
         } catch (_: CancellationException) {

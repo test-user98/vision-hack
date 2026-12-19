@@ -72,12 +72,15 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
     val play = state.playingTurn
     val reviewCount = detail.facts.count { it.review }
     val groups = remember(detail.facts) { detail.facts.groupBy { it.type } }
-    val sections = if (!finished && detail.facts.isEmpty()) emptyList() else FactType.entries.filter { type ->
+    val sections = if (!finished && detail.facts.isEmpty() && detail.turns.isEmpty()) emptyList() else FactType.entries.filter { type ->
         type != FactType.DECISION || !groups[type].isNullOrEmpty()
     }
     val taskCount = groups[FactType.ACTION].orEmpty().size
     val recap = remember(detail) { if (FactType.POINT !in groups) detail.outcomeSummary() else null }
-    // Empty-state copy sits in its section header, keeping both shortcuts in sync.
+    val highlights = remember(detail) {
+        if (FactType.POINT !in groups && recap.isNullOrBlank()) detail.reviewHighlights() else emptyList()
+    }
+    // Excerpts stay inside the summary header, keeping both task shortcuts in sync.
     val taskIndex = listOf(partial, reviewCount > 0).count { it } +
         sections.takeWhile { it != FactType.ACTION }.sumOf { 1 + groups[it].orEmpty().size }
 
@@ -203,9 +206,16 @@ internal fun MeetingNotes(state: Screen, detail: Detail, actions: Actions) {
                     item(key = type.name) {
                         when (type) {
                             FactType.POINT -> SummaryHeading(
-                                taskCount, rows.isEmpty(), recap, detail.turns.isNotEmpty(),
+                                taskCount, rows.isEmpty(), recap, highlights, detail.turns.isNotEmpty(),
+                                playing = play, enabled = !state.busy,
                                 onTasks = { notesPosition.requestScrollToItem(taskIndex) },
                                 onTranscript = { transcript = true; source = null },
+                                onHighlight = { turn ->
+                                    original = false
+                                    source = turn.id
+                                    transcript = true
+                                    actions.play(turn.id)
+                                },
                             )
                             FactType.DECISION -> SectionHeading("Decisions")
                             FactType.ACTION -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -350,8 +360,9 @@ private fun TopBar(
 
 @Composable
 private fun SummaryHeading(
-    taskCount: Int, empty: Boolean, recap: String?, hasTranscript: Boolean,
-    onTasks: () -> Unit, onTranscript: () -> Unit,
+    taskCount: Int, empty: Boolean, recap: String?, highlights: List<Turn>, hasTranscript: Boolean,
+    playing: Long?, enabled: Boolean,
+    onTasks: () -> Unit, onTranscript: () -> Unit, onHighlight: (Turn) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -365,14 +376,25 @@ private fun SummaryHeading(
             if (!recap.isNullOrBlank()) {
                 Text(recap, style = Body)
                 Text("From the decisions and tasks below", style = Small)
-            } else {
-                Text("No verified notes", style = Body, fontWeight = FontWeight.SemiBold)
-                if (hasTranscript) {
-                    Text("There wasn’t enough clear evidence for a summary. Check the recording from the transcript.", style = Small)
-                    TextButton(onClick = onTranscript) { Text("Review transcript") }
+            } else if (hasTranscript) {
+                if (highlights.isNotEmpty()) {
+                    Text("Highlights to check", style = Body, fontWeight = FontWeight.SemiBold)
+                    Text("Transcript excerpts · Tap a time to listen", style = Small)
+                    highlights.forEach { turn ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TimeButton(turn, playing == turn.id, enabled, highlight = true) { onHighlight(turn) }
+                            Text("“${turn.text}”", style = Body, modifier = Modifier.weight(1f),
+                                maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 } else {
-                    Text("Use the play button above to check the recording.", style = Small)
+                    Text("Check the recording", style = Body, fontWeight = FontWeight.SemiBold)
+                    Text("Open the transcript and tap a time to hear the original audio.", style = Small)
                 }
+                TextButton(onClick = onTranscript) { Text("Review transcript") }
+            } else {
+                Text("Use the play button above to check the recording.", style = Small)
             }
         }
     }
@@ -483,14 +505,21 @@ internal fun resolvedName(owner: String?, names: Map<String, String>): String? {
 }
 
 @Composable
-private fun TimeButton(turn: Turn, playing: Boolean, enabled: Boolean, play: () -> Unit) {
+private fun TimeButton(
+    turn: Turn, playing: Boolean, enabled: Boolean, highlight: Boolean = false, play: () -> Unit,
+) {
     val time = clock(turn.startMs)
     TextButton(onClick = play, enabled = enabled, contentPadding = PaddingValues(horizontal = 4.dp),
         modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics {
-            contentDescription = if (playing) "Stop playback at $time" else "Play source at $time"
+            contentDescription = when {
+                playing && highlight -> "Stop highlight at $time"
+                playing -> "Stop playback at $time"
+                highlight -> "Play highlight at $time"
+                else -> "Play source at $time"
+            }
         }) {
         Icon(if (playing) Icons.Default.Stop else Icons.Default.PlayArrow,
             contentDescription = null, modifier = Modifier.size(15.dp))
-        Text(time, style = TimeStyle, color = Spruce)
+        Text(if (highlight) "Clip $time" else time, style = TimeStyle, color = Spruce)
     }
 }

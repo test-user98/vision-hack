@@ -8,6 +8,7 @@ internal object ReviewPolicy {
         DATE("Is this the final due date?"),
         DECISION("Was this agreed or just suggested?"),
         SUMMARY("Does this match the discussion?"),
+        DETAIL("What exactly needs to be done?"),
         ACTION("What task and deadline were agreed?")
     }
 
@@ -20,6 +21,7 @@ internal object ReviewPolicy {
             FactType.POINT -> Check.SUMMARY
             FactType.DECISION -> Check.DECISION
             FactType.ACTION -> when {
+                fact.text.trim().none { it.isWhitespace() } -> Check.DETAIL
                 fact.owner.isNullOrBlank() -> Check.OWNER
                 !fact.due.isNullOrBlank() -> Check.DATE
                 else -> Check.ACTION

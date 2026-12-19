@@ -24,6 +24,7 @@ class ReviewPolicyTest {
 
     @Test fun directsPeopleToTheUncertainDetailWithoutRevealingTextInLogs() {
         val flagged = task.copy(review = true)
+        assertEquals(ReviewPolicy.Check.DETAIL, ReviewPolicy.check(flagged.copy(text = "Submit"), listOf(voice)))
         assertEquals("Is this the final due date?", ReviewPolicy.question(flagged, listOf(voice)))
         for ((type, reason) in listOf(FactType.ACTION to ReviewPolicy.Check.ACTION,
             FactType.DECISION to ReviewPolicy.Check.DECISION, FactType.POINT to ReviewPolicy.Check.SUMMARY)) {

@@ -80,16 +80,26 @@ internal class Pipeline(
         emit(Update(Update.Kind.PROGRESS, "Matching voices to the transcript…"))
         val turns = label(file, words)
         turns.forEach { emit(Update(Update.Kind.LABEL, turn = it)) }
-        if (!notes.available()) {
-            warn("NOTES_SKIPPED", "Notes model missing. The transcript is available.")
-            return
-        }
+        // Only recognised words can be used as generated evidence. Retain all source IDs.
+        val spoken = turns.filterNot { it.audioOnlyOverlap }
         emit(Update(Update.Kind.PROGRESS, "Checking decisions, owners and dates…"))
         val notesStart = now()
         try {
-            // Keep gap markers on the timeline. Only recognised words can ground an AI claim.
-            val spoken = turns.filterNot { it.audioOnlyOverlap }
-            val facts = notes.generate(spoken, startedAt)
+            val generated = try {
+                if (notes.available()) notes.generateWithContext(turns, startedAt) else {
+                    warn("NOTES_SKIPPED", "Notes model missing. Check the tasks against the recording.")
+                    null
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                warn("NOTES_FAILED", "Summary model unavailable. Check the tasks against the recording.")
+                null
+            }
+            val facts = generated ?: dev.vision.meet.notes.CaptionContext.supplement(turns, emptyList())
+                .filter { it.type == FactType.ACTION }
+                .map { it.copy(review = true) }
+                .also { if (it.isNotEmpty()) emit(Update(Update.Kind.TRACE, "EXPLICIT_RECOVERY")) }
             val ids = spoken.associateBy(Turn::id)
             require(facts.distinctBy(Fact::id).size == facts.size)
             require(facts.all { it.evidence.isNotEmpty() && it.evidence.all(ids::containsKey) })
@@ -99,7 +109,7 @@ internal class Pipeline(
                 if (check != null) emit(Update(Update.Kind.TRACE, "REVIEW_${check.name}"))
                 emit(Update(Update.Kind.FACT, fact = fact.copy(review = check != null)))
             }
-            metric("NOTES_MS", notesStart)
+            if (generated != null) metric("NOTES_MS", notesStart)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

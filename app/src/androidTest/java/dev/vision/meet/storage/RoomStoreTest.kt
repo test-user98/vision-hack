@@ -501,4 +501,23 @@ class RoomStoreTest {
         assertTrue(failed.exceptionOrNull() is dev.vision.meet.RetainPreviousResult)
         assertEquals(listOf(keep, decision), store.get(meeting.id)!!.facts)
     }
+
+    @Test fun anIncompleteTaskSurvivesReopenWithAQuestionAndItsOriginalDeadline() = runBlocking {
+        val line = Turn(19, 0, 4700, "I need to give interview today and I need to submit by 6 PM.", "A")
+        store.save(meeting.copy(stage = Stage.READY, durationMs = 4800))
+        store.result(meeting.id, listOf(line), emptyList())
+        repeat(2) { store.recoverActions(meeting.id) }
+        val saved = store.get(meeting.id)!!
+        assertEquals(2, saved.facts.size)
+        val done = saved.facts.single { !it.review }
+        assertTrue(done.text.contains("interview", true))
+        assertTrue(done.due.equals("today", true))
+        val unclear = saved.facts.single { it.review }
+        assertEquals("Submit", unclear.text)
+        assertEquals("6 PM", unclear.due)
+        assertEquals(listOf(19L), unclear.evidence)
+        assertEquals(ReviewPolicy.Check.DETAIL, ReviewPolicy.check(unclear, listOf(line)))
+        assertTrue(saved.outcomeSummary()!!.contains("interview", true))
+        assertFalse(saved.outcomeSummary()!!.contains("Submit", true))
+    }
 }

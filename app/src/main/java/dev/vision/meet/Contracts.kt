@@ -109,6 +109,9 @@ interface SpeakerEngine {
 interface NotesEngine {
     fun available(): Boolean
     suspend fun generate(turns: List<Turn>, startedAt: Long): List<Fact>
+    // Adapters joining caption fragments need to know when an unheard voice intervened.
+    suspend fun generateWithContext(turns: List<Turn>, startedAt: Long): List<Fact> =
+        generate(turns.filterNot { it.audioOnlyOverlap }, startedAt)
 }
 
 interface MeetingStore {
