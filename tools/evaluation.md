@@ -118,3 +118,31 @@ For a complete transcription without timestamps, use a digest-pinned object with
 - The two-minute bilingual tutorial had one detected voice, 295 words, 26.918 s of fast ASR and one summary point requiring review. Neither audio replay produced tasks. The recordings have no labelled task list, so no action recall percentage is reported.
 - A separate known-answer transcript with three speakers passed all four coverage checks in 4.137 s. All five facts had valid references. This exercises generation, grounding and explicit-commitment recovery together. It excludes speech recognition and speaker attribution.
 - The 24 additional device checks initially had 14 passes. The counts alone did not identify the failures. Re-run the synthetic checks before audio using `--check-app` with a matching test APK and an unlocked screen. The updated suite has six additional scorer cases.
+
+## Galaxy S25 reference benchmark at ef6ca4b
+
+Automatic language and the 560 ms encoder. Four English recordings have timed references. Two shorter Hinglish clips have text only. Use the language rows separately for product decisions. There is no Hindi-only reference or representative deployment mix.
+
+| Group | Audio seconds | ASR seconds | RTFx | Reference words | Substitutions | Deletions | Insertions | WER |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| English meetings | 960 | 202.54 | 4.74 | 2,899 | 220 | 1,370 | 11 | 55.2% |
+| Hinglish conversations | 77.04 | 19.30 | 3.99 | 281 | 84 | 10 | 1 | 33.8% |
+| All six | 1,037.04 | 221.84 | 4.67 | 3,180 | 304 | 1,380 | 12 | 53.3% |
+
+The five-minute meeting alone yielded 46.6% WER at 5.01×. Speaker assignment matched 342 of 727 reference word midpoints. Of 424 assigned positions, 80.7% matched. The other 303 were unassigned. Neither figure is calibrated confidence. The small set and overlapping speech limit generalisation.
+
+The experimental Distant voices profile sets the transducer blank penalty to 1.0 on the same model. This affects all speech. In a separate approximate Mac comparison over the same six clips, WER went from 52.61% to 45.03%. Substitutions increased from 303 to 455 while deletions fell from 1,354 to 948. A 30-second digital silence control emitted zero words for all three settings. Recheck with background noise, real names and dates on the phone before promoting a setting.
+
+Run one opt-in comparison with the handset idle and unlocked. This command also tests the known-answer notes case, which does not use speech recognition. Omit `--recall` for a new baseline. The phone echoes both speech settings. A stale or mismatching response fails validation.
+
+```sh
+python3 tools/measure.py --deploy --check-app --quality --recall --directory "$HOME/Desktop/your-test-wavs" --references .local/ami-check/reference.json
+```
+
+## What the phone learns from review
+
+Open a meeting, then its options menu and **Diagnostics**. The app keeps the latest 256 fixed-code diagnostic events for that meeting. First text measures recording start to a UI state update, including silence. Unread audio is the pending file backlog. Neither measures word correctness or actual display time. The phone cannot compute WER on unlabelled live speech.
+
+After recording, a rule-based evidence check directs a short question to the reviewer. Tapping Play in the editor links to the cited recording. Confirm, edit, remove or defer. Local diagnostics distinguish confirmations from changes to owner, date or text. The private feedback rows hold the before and after values separately. Deleting a meeting removes its feedback and traces.
+
+On regeneration, only a unique match on the original claim and source contents, speakers, overlap and times can carry a correction. Turn IDs may change. Matching rejections suppress repeat claims. Changed or ambiguous matches need review. A rejected-only replacement cannot erase an existing set of notes. No cross-meeting retraining, remote telemetry or automatic model promotion is enabled.

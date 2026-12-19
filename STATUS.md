@@ -6,17 +6,17 @@ Continue the Vision Hack build in the vision-hack checkout, branch main. Read th
 
 ## Running now
 
-19 Dec 2026, 13:47 IST. [CI 50463105654](https://github.com/test-user98/vision-hack/actions/runs/50463105654) passed at bd497a6. The revised build is installed on the S25. Numeric results are in the private .local/phone-check.log. The five-minute paced test gave 1.049 s callback p95, 4.012 s to first text, and 23.781 s from end of input to notes. Only one summary point, flagged for review. Five speaker labels for four annotated voices. See [evaluation](tools/evaluation.md). The device ran 24 additional checks, 14 passed. The earlier .local/rehearsal.log has since been overwritten by a test APK mismatch. The first results are preserved in tools/evaluation.md.
+19 Dec 2026, 14:03 IST. GitHub [CI 50464423870](https://github.com/test-user98/vision-hack/actions/runs/50464423870) passed at ef6ca4b. All six reference recordings were scored on the S25. See [evaluation](tools/evaluation.md) and the private .local/S25-results.md. Aggregate WER is 55.2% English and 33.8% Hinglish. Missing words dominate. The test suite identified a missing method in Espresso during all ten UI tests. The other 20 tests passed.
 
 ## Queued
 
-1. Identify the failed device checks with safe diagnostics. Score WER and speaker attribution on four matched, annotated English recordings. The opt-in benchmark compiles with the Android test package only. Keep inputs and references outside Git.
-2. Improve omitted words, speaker fragmentation and unsupported notes before prioritising speed. Verify real speech with 70–80% English, some Hindi and abrupt language switches. A tutorial is not a representative bilingual meeting.
-3. Rehearse cold restart, microphone, speaker overlap, review, replay and deletion unplugged in airplane mode. Follow [acceptance criteria](rollout.md). Verify publication and CI after each handoff.
+1. Deploy the new package with the test library update and run the 30 checks in isolation before audio. Compare the opt-in Distant voices profile to the measured baseline. Use a separate log and confirm the phone reports the intended profile.
+2. Verify a real three-person five-minute meeting with the microphone, 70–80% English and mid-sentence language switches. Check decisions, tasks, owners and changed deadlines against the original audio. Confirm that corrections survive a matching replay and that rejected claims stay suppressed.
+3. Check cold restart, lock screen and deletion unplugged in airplane mode. Perform the separate 30-minute endurance test later. See [acceptance criteria](rollout.md).
 
 ## Evidence
 
-79 JVM tests and 67 host tests passed. Both APKs lack Internet permission. All seven model files were verified on the handset. The synthetic transcript quality test passed in 4.137 s. This verifies one controlled case. The 30-minute durability check covers PCM writing only. The optional 160 ms speech encoder remains uninstalled.
+78 host tests and 86 JVM tests pass locally. The new Android tests compile against cached classes. An installed build on the handset is still needed to verify the new UI test dependency and behaviour. The earlier paced run took 23.781 s after stop and gave stable word callback p95 of 1.049 s. It produced only one point for review. The controlled transcript succeeded. The 30-minute simulation covers PCM writing only.
 
 ## Blockers
 

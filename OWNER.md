@@ -1,15 +1,21 @@
 # Minutes · build status
 
 **Milestone 4 of 5 · Build and phone verification**  
-Updated 19 December 2026, 13:47 IST. No scope decision is pending.
+Updated 19 December 2026, 14:03 IST. No scope decision is pending.
 
 | Milestone | Result |
 | --- | --- |
 | Capture and recovery | Native microphone recording with private PCM and retry from retained audio |
 | AI and interface | Live speech, post-stop speakers, English notes and actions, source playback, corrections and calendar suggestions implemented |
-| Verification | 67 host tests and 79 JVM tests passed in the follow-up checks. The accelerated storage test preserved all 57.6 MB after a simulated partial write. |
-| Android build | [Verified bd497a6 build](https://github.com/test-user98/vision-hack/actions/runs/50463105654). The APK requests microphone access and has no Internet permission |
-| S25 rehearsal | Paced five-minute playback finished in 23.78 s after audio ended. The only summary point needs review. 14 of 24 additional on-device checks passed. |
+| Verification | 78 host tests and 86 JVM tests passed in the follow-up checks. The accelerated storage test preserved all 57.6 MB after a simulated partial write. |
+| Android build | [Verified ef6ca4b build](https://github.com/test-user98/vision-hack/actions/runs/50464423870). The APK requests microphone access and has no Internet permission |
+| S25 rehearsal | Paced five-minute playback finished in 23.78 s after audio ended. The only summary point needs review. 20 of 30 device checks passed. The ten UI tests failed during Espresso setup. |
+
+## Quality and review
+
+Four English meetings gave 55.2% word error and two short Hinglish conversations gave 33.8%. The five-minute recording had 292 deletions out of 339 word errors. Test the optional Distant voices profile before considering any default change.
+
+Minutes asks for confirmation after the meeting and keeps the source excerpt accessible during edits. Personal corrections and rejections stay in the meeting. A later pass can reuse them when the evidence matches. The app never updates a model from a correction. The new flow needs handset verification.
 
 ## What changed
 
